@@ -1,0 +1,13 @@
+{
+  "name": "hyperframe-editor-ligth",
+  "version": "0.1.0",
+  "description": "Éditeur léger pour HyperFrames : regarder, couper, déplacer les plans et laisser des retours",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "exec node server.js --port 2871"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

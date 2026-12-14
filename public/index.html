@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <title>HyperFrames Editor Light</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <main id="top">
+      <aside class="panel" id="side">
+        <header class="tabs"><span class="tab on" id="film-name">Aucun projet</span></header>
+        <div class="actions">
+          <button id="open">Ouvrir…</button>
+          <button id="export">Exporter</button>
+        </div>
+        <div class="label">Retours</div>
+        <form id="note-form">
+          <span id="note-time"></span>
+          <textarea id="note-text" rows="3" placeholder="N pour écrire un retour ici"></textarea>
+        </form>
+        <ol id="notes"></ol>
+      </aside>
+      <section class="panel" id="viewer">
+        <header class="tabs"><span class="tab on" id="clip-name">Composition</span></header>
+        <div id="stage"><div id="frame"></div><div id="stage-message"></div></div>
+        <footer>
+          <button id="play" aria-label="Lecture">▶</button>
+          <span id="total"></span>
+        </footer>
+      </section>
+    </main>
+    <div id="splitter"></div>
+    <section class="panel" id="timeline">
+      <header id="tl-head">
+        <div><b id="timecode">0:00:00:00</b><small id="frames">00000 (30 fps)</small></div>
+        <span id="status" role="status"></span>
+      </header>
+      <div id="scroll" tabindex="-1">
+        <div id="sheet">
+          <div id="ruler-row"><div class="name head">Plan</div><div id="ruler"></div></div>
+          <div id="rows"></div>
+          <div id="playhead"></div>
+        </div>
+      </div>
+      <footer>
+        <span class="keys">Espace lecture · ←→ image · ⇧←→ seconde · C couper · ⌫ supprimer · ⌘Z annuler · N retour</span>
+        <input id="zoom" type="range" min="0" max="1" step="0.001" value="0" aria-label="Zoom de la timeline" />
+      </footer>
+    </section>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
