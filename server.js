@@ -2,9 +2,13 @@
 // It edits the film's index.html, and lets HyperFrames' own `play` command serve the preview.
 
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, watch, writeFileSync } from "node:fs";
+import {
+  copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { editFilm, publicFilm, readFilm } from "./lib/film.js";
 import { NOTES_FILE, placeNote, readNotes, writeNotes } from "./lib/notes.js";
@@ -113,6 +117,7 @@ function watchFilm(target) {
     if (!name) return;
     const isNotes = name === NOTES_FILE;
     if (!isNotes && name !== "index.html" && !/^(compositions|assets)\//.test(name)) return;
+    if (name === ADDED || target.added.has(name)) return; // put there by the editor itself
     // Cloud folders raise events on files nobody changed.
     let modified = 0;
     try {
@@ -145,7 +150,7 @@ function openFilm(dir) {
   if (!existsSync(indexOf(dir))) throw new Error("Ce dossier n'a pas d'index.html : ce n'est pas un projet HyperFrames.");
   readFilmIn(dir);
   closeFilm();
-  film = { dir, version: hyperframesVersion(dir), undo: [], redo: [], backedUp: false, openedAt: Date.now() };
+  film = { dir, version: hyperframesVersion(dir), undo: [], redo: [], added: new Set(), backedUp: false, openedAt: Date.now() };
   film.watcher = watchFilm(film);
   startPreview(film);
   writeFileSync(CONFIG, JSON.stringify({ lastFilm: dir }, null, 2));
@@ -203,6 +208,72 @@ function travel(from, to, side) {
   write(target);
   to.push(from.pop());
   return state();
+}
+
+// ---- adding media ----
+
+const ADDED = "assets/ajouts";
+const MEDIA = {
+  video: ["mp4", "mov", "m4v", "webm"],
+  image: ["png", "jpg", "jpeg", "webp", "gif", "svg", "avif"],
+  audio: ["mp3", "wav", "m4a", "aac", "flac", "ogg"],
+};
+const IMAGE_SECONDS = 3;
+
+const probe = (path) =>
+  new Promise((done, fail) => {
+    const args = ["-v", "error", "-show_entries", "format=duration:stream=codec_type,codec_name", "-of", "json", path];
+    execFile("ffprobe", args, { env: ENV }, (error, out) => {
+      if (error?.code === "ENOENT") return fail(new Error("ffprobe est introuvable : installe ffmpeg pour ajouter des médias."));
+      if (error) return fail(new Error("Ce fichier est illisible."));
+      const { format, streams = [] } = JSON.parse(out);
+      done({ duration: Number.parseFloat(format?.duration) || null, streams });
+    });
+  });
+
+/** Copies a file dropped on the timeline into the film, then puts it on the timeline. */
+async function addMedia(req, params) {
+  needFilm();
+  const target = film;
+  const original = basename(params.get("name") ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const ext = extname(original).slice(1).toLowerCase();
+  const kind = Object.keys(MEDIA).find((k) => MEDIA[k].includes(ext));
+  if (!kind) throw new Error(`Format non pris en charge : ${original}. Utilise mp4, mov, png, jpg, mp3 ou wav.`);
+  const name = original.slice(0, -ext.length - 1).replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || kind;
+  const at = Math.min(Math.max(Number(params.get("at")) || 0, 0), readFilmIn(target.dir).duration);
+
+  // Received outside the watched folders, so the preview does not reload during the copy.
+  const inbox = join(target.dir, ".hyperframes", "editor-light");
+  mkdirSync(inbox, { recursive: true });
+  const temp = join(inbox, `ajout-${process.pid}-${Date.now()}.${ext}`);
+  try {
+    await pipeline(req, createWriteStream(temp));
+    let duration = IMAGE_SECONDS;
+    let sound = false;
+    if (kind !== "image") {
+      const media = await probe(temp);
+      if (!media.duration) throw new Error(`Durée introuvable : ${original}.`);
+      if (media.streams.some((s) => /^(prores|dnxhd)$/.test(s.codec_name)))
+        throw new Error(`${original} est en ProRes ou DNxHD : exporte-le en mp4 H.264 pour le voir ici.`);
+      duration = media.duration;
+      sound = media.streams.some((s) => s.codec_type === "audio");
+    }
+    if (film !== target) throw new Error("Le projet a changé pendant l'ajout.");
+
+    let file = `${name}.${ext}`;
+    const path = () => join(target.dir, ADDED, file);
+    mkdirSync(dirname(path()), { recursive: true });
+    const same = () => statSync(path()).size === statSync(temp).size && readFileSync(path()).equals(readFileSync(temp));
+    for (let n = 2; existsSync(path()) && !same(); n++) file = `${name}-${n}.${ext}`;
+    if (!existsSync(path())) {
+      target.added.add(`${ADDED}/${file}`);
+      renameSync(temp, path());
+    }
+    const track = params.has("track") ? Number(params.get("track")) : null;
+    return edit({ type: "add", src: `${ADDED}/${file}`, kind, name, at, duration, sound, track });
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }
 
 // ---- export ----
@@ -340,6 +411,15 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname.startsWith("/composition/") || url.pathname === "/player.js" || url.pathname === "/runtime.js")
     return passToPreview(req, res, url);
+
+  if (req.method === "POST" && url.pathname === "/api/add") {
+    try {
+      return json(res, 200, await addMedia(req, url.searchParams));
+    } catch (error) {
+      req.resume(); // a refused file is still read to its end, or the browser never sees the answer
+      return json(res, 400, { error: error.message });
+    }
+  }
 
   const route = API[`${req.method} ${url.pathname}`];
   if (route) {

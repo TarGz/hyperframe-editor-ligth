@@ -25,7 +25,7 @@
         <div id="stage"><div id="frame"></div><div id="stage-message"></div></div>
         <footer>
           <button id="play" aria-label="Lecture">▶</button>
-          <span id="total"></span>
+          <label id="total-label">Durée du film <input id="total" type="text" spellcheck="false" autocomplete="off" disabled /></label>
         </footer>
       </section>
     </main>
@@ -40,10 +40,11 @@
           <div id="ruler-row"><div class="name head">Plan</div><div id="ruler"></div></div>
           <div id="rows"></div>
           <div id="playhead"></div>
+          <div id="drop-line" hidden></div>
         </div>
       </div>
       <footer>
-        <span class="keys">Espace lecture · ←→ image · ⇧←→ seconde · C couper · ⌫ supprimer · ⌘Z annuler · N retour</span>
+        <span class="keys">Espace lecture · ←→ image · ⇧←→ seconde · C couper · ⌫ supprimer · ⌘Z annuler · N retour · glisse un fichier ici pour l'ajouter</span>
         <input id="zoom" type="range" min="0" max="1" step="0.001" value="0" aria-label="Zoom de la timeline" />
       </footer>
     </section>

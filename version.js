@@ -1,7 +1,15 @@
 // Every commit bumps VERSION, here and in package.json, and adds an entry at the top of CHANGELOG.
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 
 export const CHANGELOG = [
+  {
+    version: "0.2.0",
+    date: "2026-12-14",
+    changes: [
+      "Drop videos, images and sounds from the Finder onto the timeline; files are copied to assets/ajouts",
+      "Set the film's duration in the viewer, next to the play button",
+    ],
+  },
   {
     version: "0.1.0",
     date: "2026-12-14",

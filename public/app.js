@@ -185,6 +185,8 @@ function patchPreview(before, after) {
     if (!el) return false;
     changes.push([el, attrs]);
   }
+  // A new film length alone: the player only reads it when it loads.
+  if (!changes.length && before.duration !== after.duration) return false;
   for (const [el, attrs] of changes) {
     for (const [name, value] of attrs) value === null ? el.removeAttribute(name) : el.setAttribute(name, value);
     el.removeAttribute("data-hf-autostamped");
@@ -304,6 +306,7 @@ function drawTimeline() {
   if (!film) return;
   const k = scale();
   $("sheet").style.width = `${NAMES + film.duration * k + 24}px`;
+  $("rows").classList.toggle("short", film.clips.some((c) => endOf(c) > film.duration + 0.02));
   drawRuler(k);
   const body = document.createDocumentFragment();
   for (const row of rowsOf()) {
@@ -321,6 +324,7 @@ function drawTimeline() {
     if (row.kind !== "audio") name.onpointerdown = (e) => e.target.closest(".eye") || pick(row.clips[0].key, e);
 
     const lane = make("div", "lane");
+    if (row.kind === "audio") lane.dataset.track = row.clips[0].track;
     lane.onpointerdown = (e) => {
       if (e.target !== lane) return;
       selected.clear();
@@ -506,6 +510,63 @@ function cut() {
   if (keys.length) edit({ type: "split", keys, at: time });
 }
 
+// ---- adding files from the Finder ----
+
+/** Where a file would land: the time under the pointer, and the sound track when it is over one. */
+function landing(e) {
+  if (!film || !e.target.closest?.("#scroll")) return null;
+  const k = scale();
+  const t = clamp((e.clientX - $("ruler").getBoundingClientRect().left) / k, 0, film.duration);
+  const points = [0, time, film.duration, ...film.clips.flatMap((c) => [c.start, endOf(c)])];
+  return { at: snap(t, points, k) ?? toFrame(t), track: e.target.closest(".lane")?.dataset.track ?? null };
+}
+
+const hasFiles = (e) => e.dataTransfer?.types.includes("Files");
+const showLanding = (at) => {
+  $("drop-line").hidden = at === null;
+  if (at !== null) $("drop-line").style.left = `${NAMES + at * scale()}px`;
+};
+
+// Caught everywhere: a file dropped beside the timeline would otherwise replace the editor.
+addEventListener("dragover", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  const spot = landing(e);
+  e.dataTransfer.dropEffect = spot ? "copy" : "none";
+  showLanding(spot?.at ?? null);
+  say(spot ? `Ajouter à ${timecode(spot.at)}` : "Dépose le fichier sur la timeline.");
+});
+addEventListener("dragleave", (e) => {
+  if (e.relatedTarget) return;
+  showLanding(null);
+  say("");
+});
+addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  showLanding(null);
+  const spot = landing(e);
+  if (spot) addFiles([...e.dataTransfer.files], spot);
+});
+
+/** Several files land one after the other. */
+const addFiles = (files, { at, track }) =>
+  inOrder(async () => {
+    const added = [];
+    for (const file of files) {
+      say(`Ajout de ${file.name}…`);
+      const where = new URLSearchParams({ name: file.name, at, ...(track !== null && { track }) });
+      const res = await fetch(`/api/add?${where}`, { method: "POST", body: file });
+      const next = await res.json();
+      if (!res.ok) throw new Error(next.error);
+      added.push(...next.created);
+      selected = new Set(added);
+      take(next);
+      at = endOf(film.clips.find((c) => c.key === next.created[0]));
+    }
+    say("");
+  });
+
 // ---- scrubbing, zoom, layout ----
 
 let scrubbing = false;
@@ -616,10 +677,37 @@ function drawNotes() {
   );
 }
 
+// ---- film length ----
+
+/** "90", "90,5", "1:30" or a full timecode "0:01:30:00", in seconds. Null when it is none of these. */
+function readDuration(text) {
+  const parts = text.trim().replace(",", ".").split(":");
+  if (![1, 2, 4].includes(parts.length) || parts.some((p) => !/^\d+(\.\d+)?$/.test(p))) return null;
+  const n = parts.map(Number);
+  if (n.length === 1) return n[0];
+  if (n.length === 2) return n[0] * 60 + n[1];
+  return n[0] * 3600 + n[1] * 60 + n[2] + n[3] / film.fps;
+}
+
+$("total").onfocus = () => $("total").select();
+$("total").onkeydown = (e) => {
+  if (e.key === "Escape") $("total").value = timecode(film.duration);
+  if (e.key === "Enter" || e.key === "Escape") $("total").blur();
+};
+$("total").onblur = () => {
+  const text = $("total").value;
+  const shown = timecode(film.duration);
+  $("total").value = shown;
+  if (text.trim() === shown) return;
+  const to = readDuration(text);
+  if (!to) return say("Durée non comprise. Écris 90, 1:30 ou 0:01:30:00.", true);
+  edit({ type: "duration", to: toFrame(to) });
+};
+
 // ---- keys and buttons ----
 
 addEventListener("keydown", (e) => {
-  if (!film || e.target.matches("textarea")) return;
+  if (!film || e.target.matches("textarea, #total")) return;
   const key = e.key.toLowerCase();
   const step = e.shiftKey ? 1 : 1 / film.fps;
   const run = (work) => {
@@ -669,7 +757,8 @@ function drawAll() {
   $("film-name").title = app.dir ?? "";
   drawExport();
   if (!app.open) return message("Ouvre un projet HyperFrames avec « Ouvrir… ».");
-  $("total").textContent = timecode(film.duration);
+  $("total").disabled = false;
+  if (document.activeElement !== $("total")) $("total").value = timecode(film.duration);
   fitStage();
   drawNotes();
   drawTimeline();

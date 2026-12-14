@@ -80,7 +80,20 @@ button:disabled { color: var(--dim); background: #2a2a2a; }
 #frame hyperframes-player { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #stage-message { position: absolute; inset: auto 0 12px; text-align: center; color: var(--dim); pointer-events: none; }
 #play { width: 34px; padding: 2px 0; }
-#total { color: var(--dim); font-variant-numeric: tabular-nums; }
+#total-label { color: var(--dim); }
+#total {
+  width: 84px;
+  margin-left: 6px;
+  padding: 2px 6px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--blue);
+  background: var(--field);
+  border: 1px solid #3a3a3a;
+  border-radius: 3px;
+  user-select: text;
+  -webkit-user-select: text;
+}
 
 #splitter { height: 5px; cursor: row-resize; }
 #splitter:hover { background: var(--blue); }
@@ -130,6 +143,7 @@ button:disabled { color: var(--dim); background: #2a2a2a; }
 .eye.off svg { opacity: 0.18; }
 
 .lane { position: relative; flex: 1; }
+.short .lane { overflow: hidden; }
 .ghost, .bar { position: absolute; top: 1px; bottom: 1px; }
 .ghost { background: rgb(255 255 255 / 5%); border: 1px solid rgb(255 255 255 / 14%); pointer-events: none; }
 .bar { min-width: 2px; border: 1px solid rgb(0 0 0 / 35%); border-radius: 2px; }
@@ -142,4 +156,5 @@ button:disabled { color: var(--dim); background: #2a2a2a; }
 .autre { background-color: var(--autre); }
 
 #playhead { position: absolute; top: 0; bottom: 0; left: var(--names); width: 1px; background: var(--blue); z-index: 2; pointer-events: none; }
+#drop-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--orange); z-index: 5; pointer-events: none; }
 #ruler .head-mark { position: absolute; bottom: 0; width: 13px; height: 13px; margin-left: -6px; background: var(--blue); clip-path: polygon(0 0, 100% 0, 100% 50%, 50% 100%, 0 50%); pointer-events: none; z-index: 1; }
