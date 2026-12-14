@@ -6,47 +6,106 @@
     <link rel="stylesheet" href="app.css" />
   </head>
   <body>
+    <header id="bar">
+      <button id="back" class="plain" title="Tous les projets" aria-label="Tous les projets">
+        <svg viewBox="0 0 24 24"><path d="M20 12H5m6-6-6 6 6 6" /></svg>
+      </button>
+      <span id="film-name"></span>
+      <button id="film-path" class="plain" title="Afficher le projet dans le Finder"></button>
+      <button id="export">Exporter</button>
+    </header>
+    <form id="export-panel" hidden>
+      <label>Début <input id="export-from" type="text" spellcheck="false" autocomplete="off" /></label>
+      <label>Fin <input id="export-to" type="text" spellcheck="false" autocomplete="off" /></label>
+      <label>Résolution <select id="export-size"><option value="720">720p</option><option value="1080" selected>1080p</option><option value="2160">4K</option></select></label>
+      <p id="export-info"></p>
+      <button id="export-go">Exporter</button>
+    </form>
+    <section id="export-status" hidden>
+      <div id="export-head"><b id="export-stage"></b><span id="export-percent"></span></div>
+      <progress id="export-bar" max="100" value="0"></progress>
+      <p id="export-time"></p>
+      <ol id="export-shots"></ol>
+      <p id="export-path"></p>
+      <button id="export-reveal">Afficher dans le Finder</button>
+      <button id="export-stop">Annuler l'export</button>
+      <button id="export-again">Nouvel export</button>
+    </section>
     <main id="top">
-      <aside class="panel" id="side">
-        <header class="tabs"><span class="tab on" id="film-name">Aucun projet</span></header>
-        <div class="actions">
-          <button id="open">Ouvrir…</button>
-          <button id="export">Exporter</button>
+      <aside id="side">
+        <section id="pending" hidden>
+          <header><span id="pending-title"></span><button id="notes-send"></button></header>
+          <ol id="notes"></ol>
+        </section>
+        <div id="chat">
+          <button id="chat-new">Nouvelle conversation</button>
+          <ol id="chat-log"></ol>
+          <div id="chat-progress"><i class="spinner"></i><span>Claude travaille</span><span class="elapsed"></span></div>
+          <div id="chat-where"></div>
+          <textarea id="chat-text" rows="4"></textarea>
+          <button id="chat-send">Envoyer</button>
         </div>
-        <div class="label">Retours</div>
-        <form id="note-form">
-          <span id="note-time"></span>
-          <textarea id="note-text" rows="3" placeholder="N pour écrire un retour ici"></textarea>
-        </form>
-        <ol id="notes"></ol>
       </aside>
-      <section class="panel" id="viewer">
-        <header class="tabs"><span class="tab on" id="clip-name">Composition</span></header>
-        <div id="stage"><div id="frame"></div><div id="stage-message"></div></div>
-        <footer>
-          <button id="play" aria-label="Lecture">▶</button>
+      <section id="viewer">
+        <header id="viewer-head">
+          <span class="tab on" id="clip-name">Film</span>
+          <span class="tab on" id="shot-name" hidden></span>
+        </header>
+        <div id="stage">
+          <div id="frame"><div id="hover-box" class="box" hidden></div><div id="aim-box" class="box" hidden></div><div id="place-box" class="box" hidden><i data-corner="nw"></i><i data-corner="ne"></i><i data-corner="sw"></i><i data-corner="se"></i></div></div>
+          <div id="stage-message"></div>
+          <div id="hand" hidden><i class="spinner"></i><span id="hand-text"></span><span id="hand-time" class="elapsed"></span><button id="hand-button"></button><button id="hand-leave" class="plain" title="Garder la main">✕</button></div>
+        </div>
+        <footer id="transport">
+          <div id="view-info">
+            <select id="view-zoom" title="Zoom de l'image" aria-label="Zoom de l'image">
+              <option id="view-now" value="" hidden></option>
+              <option value="fit">Ajuster</option>
+              <option value="0.25">25 %</option>
+              <option value="0.5">50 %</option>
+              <option value="1">100 %</option>
+              <option value="2">200 %</option>
+              <option value="4">400 %</option>
+              <option value="8">800 %</option>
+            </select>
+            <div class="field"><b id="timecode">0:00:00:00</b><small id="frames"></small></div>
+          </div>
+          <button id="play" aria-label="Lecture"></button>
           <label id="total-label">Durée du film <input id="total" type="text" spellcheck="false" autocomplete="off" disabled /></label>
         </footer>
       </section>
+      <aside id="settings" hidden>
+        <header>Réglages</header>
+        <div id="settings-list"></div>
+        <button id="settings-apply" hidden disabled>Appliquer</button>
+      </aside>
     </main>
     <div id="splitter"></div>
-    <section class="panel" id="timeline">
+    <section id="timeline">
       <header id="tl-head">
-        <div><b id="timecode">0:00:00:00</b><small id="frames">00000 (30 fps)</small></div>
+        <div id="tabs" role="tablist"></div>
+        <button id="new-shot" title="Décrire un nouveau plan à Claude" aria-label="Nouveau plan">+</button>
         <span id="status" role="status"></span>
       </header>
       <div id="scroll" tabindex="-1">
         <div id="sheet">
-          <div id="ruler-row"><div class="name head">Plan</div><div id="ruler"></div></div>
+          <div id="ruler-row"><div class="name"></div><div id="ruler"></div><div id="work"><div id="work-on" title="Partie à exporter. Double-clic : tout le film"></div><i id="work-from" title="Début de l'export"></i><i id="work-to" title="Fin de l'export"></i></div></div>
           <div id="rows"></div>
           <div id="playhead"></div>
           <div id="drop-line" hidden></div>
         </div>
       </div>
-      <footer>
-        <span class="keys">Espace lecture · ←→ image · ⇧←→ seconde · C couper · ⌫ supprimer · ⌘Z annuler · N retour · glisse un fichier ici pour l'ajouter</span>
+      <footer id="tl-foot">
+        <span class="keys">Espace lecture · ←→ image · ⇧←→ seconde · C couper · ⌫ supprimer · double-clic ouvrir le plan · ⌘Z annuler · N retour · glisse un fichier ici pour l'ajouter</span>
         <input id="zoom" type="range" min="0" max="1" step="0.001" value="0" aria-label="Zoom de la timeline" />
       </footer>
+    </section>
+    <section id="home" hidden>
+      <div id="home-inner">
+        <header><h1>Projets</h1><button id="open">Ouvrir un dossier…</button></header>
+        <p id="home-message" role="status"></p>
+        <ol id="projects"></ol>
+      </div>
     </section>
     <script type="module" src="app.js"></script>
   </body>

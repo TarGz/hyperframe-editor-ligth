@@ -175,11 +175,35 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
 ## This project
 
 - Light editor for HyperFrames films. Plain HTML/CSS/JS and Node, no dependencies, no build.
-- The look is After Effects. **No Skew here**: the user asked for it explicitly.
+- The look follows the user's reference: a near-black video editor, rounded grey buttons, slate picture
+  clips, teal sound, blue selection with yellow grips, white playhead. It is a reference for the style
+  only: do not add the functions it shows. **No Skew here**: the user asked for it explicitly,
+  except the grid around the picture (`--desk-grid`), which they asked for.
+- The project list (`#home`) holds every project opened here, kept in `.local.json`.
 - `lib/film.js` reads and edits `index.html` in place, changing only timing attributes. The
   `hyperframes timeline` command is not used: it refuses overlaps, cannot trim a clip's head while
   keeping its content in place, and does not shift volume envelopes when it splits.
 - The preview is `hyperframes play`, at the version pinned by the opened project, passed through
   `server.js` so the page shares its origin and can retime clips live.
 - Notes go to `RETOURS.md` in the film's folder, in the `hf-review` format. Delete a line once done.
+  In the editor they wait in a list above the chat (`N` adds one), and one button sends them all to Claude.
+- `lib/claude.js` runs the person's own `claude` command on the film's folder, one process per message,
+  resumed by session id. The chat is kept in `<film>/.hyperframes/editor-light/chat.json`.
+- Any edit made while Claude works stops it first (`takeHand`), then applies. One undo step covers all
+  the text files a turn changed; files added to `assets/` stay.
+- Opening a shot (double-click) keeps the whole film loaded and limits playback, scrubbing and the
+  timeline to that shot (`range()` in `public/app.js`). Notes and Claude then target that shot.
+- Each opened shot has a tab above the timeline, next to "Film", as in After Effects.
+- The "Réglages" panel (right of the picture, on an opened shot) shows the variables the shot's file declares in
+  `data-composition-variables` on its `<html>` tag (`lib/settings.js`). Moving a control changes nothing
+  until "Appliquer", which writes every `default` in the file at once, as one undo step, and reloads the film. Claude creates the settings (RULES in `lib/claude.js`).
+- Export (top right) opens a panel: start, end and size. The part to export is set by two cursors under the
+  ruler (`work` in `public/app.js`), as After Effects' work area, kept per film in the browser. Sizes: 720p, 1080p or 4K. HyperFrames has no 720p,
+  so `startExport` renders at the film's size and reduces it with ffmpeg. Files go to `renders/`.
+  The panel stays open during the export. Several browsers draw frames at once, so `countShots` reads the frames on the disk
+  to tell how far each shot is.
+- An image or a video of the timeline is moved and resized in the picture (`placing` in `public/app.js`, edit `place` in
+  `lib/film.js`). It is written in px in the clip's own style. What is inside a scene file is not movable this way.
+- Clicking in the picture aims at one element of the preview (`aim` in `public/app.js`). Its path, text and
+  tag go to Claude with the message.
 - Dev port is **2871**. Test on `~/Documents/HyperFrames-test/Nissan-FY26-copie`, never on the OneDrive original.

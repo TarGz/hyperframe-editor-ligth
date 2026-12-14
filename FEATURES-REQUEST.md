@@ -14,3 +14,6 @@ This file tracks feature requests in the repo. Keep it up to date so any agent w
 
 ### App Mac pour les collègues
 Emballer l'outil avec Electron pour le partager à des collègues sur Mac.
+
+### Panneau d'export
+Choisir début et fin, ou par scène, et la résolution : 720, 1080 ou 4K.

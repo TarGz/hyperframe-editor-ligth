@@ -14,3 +14,9 @@ This file tracks known bugs in the repo. Keep it up to date so any agent working
 
 ### Scène coupée : texte absent une image
 s08 mesure son texte une fois visible : une image peut manquer juste après la coupe.
+
+### Plan raccourci : la lecture le montre encore
+Après un redimensionnement l'image est noire, mais en lecture le plan coupé réapparaît.
+
+### Plan ouvert : la première image est celle d'avant
+Un plan qui commence entre deux images (129,45 s) s'ouvre sur la dernière image du plan précédent.
