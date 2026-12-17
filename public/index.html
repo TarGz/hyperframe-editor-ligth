@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <title>HyperFrames Editor Light</title>
@@ -7,29 +7,80 @@
   </head>
   <body>
     <header id="bar">
-      <button id="back" class="plain" title="Tous les projets" aria-label="Tous les projets">
+      <button id="back" class="plain" title="All projects" aria-label="All projects">
         <svg viewBox="0 0 24 24"><path d="M20 12H5m6-6-6 6 6 6" /></svg>
       </button>
       <span id="film-name"></span>
-      <button id="film-path" class="plain" title="Afficher le projet dans le Finder"></button>
-      <button id="export">Exporter</button>
+      <button id="film-path" class="plain" title="Show the project in the Finder"></button>
+      <button id="stale" hidden title="The editor's code changed since the server started"><i></i><span>New version</span><b>Restart</b></button>
+      <button id="export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg><span id="export-label">Export</span></button>
     </header>
-    <form id="export-panel" hidden>
-      <label>Début <input id="export-from" type="text" spellcheck="false" autocomplete="off" /></label>
-      <label>Fin <input id="export-to" type="text" spellcheck="false" autocomplete="off" /></label>
-      <label>Résolution <select id="export-size"><option value="720">720p</option><option value="1080" selected>1080p</option><option value="2160">4K</option></select></label>
-      <p id="export-info"></p>
-      <button id="export-go">Exporter</button>
-    </form>
-    <section id="export-status" hidden>
-      <div id="export-head"><b id="export-stage"></b><span id="export-percent"></span></div>
-      <progress id="export-bar" max="100" value="0"></progress>
-      <p id="export-time"></p>
-      <ol id="export-shots"></ol>
-      <p id="export-path"></p>
-      <button id="export-reveal">Afficher dans le Finder</button>
-      <button id="export-stop">Annuler l'export</button>
-      <button id="export-again">Nouvel export</button>
+    <section id="export-panel" hidden>
+      <header class="xp-head">
+        <h3>Export</h3>
+        <button id="export-close" class="xp-icon" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </header>
+      <div id="export-job" class="xp-card" hidden>
+        <div class="xp-file">
+          <span id="export-badge" class="xp-badge">MP4</span>
+          <div class="xp-meta">
+            <b id="export-title"></b>
+            <button id="export-file" class="xp-link" title="Open the file"></button>
+            <small id="export-stage"></small>
+          </div>
+          <button id="export-stop" class="xp-icon" title="Cancel the export" aria-label="Cancel the export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+        </div>
+        <progress id="export-bar" max="100" value="0"></progress>
+        <p id="export-time"></p>
+        <ol id="export-shots"></ol>
+        <p id="export-where" title="Export folder"></p>
+        <div id="export-actions" class="xp-actions">
+          <button id="export-open" class="xp-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>Play</button>
+          <button id="export-reveal" class="xp-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>Show in Finder</button>
+        </div>
+      </div>
+      <form id="export-form">
+        <div class="xp-section">
+          <h4>Range</h4>
+          <div class="xp-pair">
+            <label>Start<input id="export-from" type="text" spellcheck="false" autocomplete="off" /></label>
+            <label>End<input id="export-to" type="text" spellcheck="false" autocomplete="off" /></label>
+          </div>
+        </div>
+        <div class="xp-section">
+          <h4>Quality</h4>
+          <div class="seg" id="export-size"><button type="button" value="720">720p</button><button type="button" value="1080">1080p</button><button type="button" value="2160">4K</button></div>
+        </div>
+        <details id="export-more" class="xp-section">
+          <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>Advanced</summary>
+          <h4>Format</h4>
+          <div class="seg" id="export-format"><button type="button" value="mp4">MP4</button><button type="button" value="webm">WebM</button><button type="button" value="mov">MOV</button></div>
+          <div class="xp-pair">
+            <label>Frame rate
+              <select id="export-rate">
+                <option value="">Same as film</option>
+                <option value="24000/1001">23.976 fps</option>
+                <option value="24">24 fps</option>
+                <option value="25">25 fps</option>
+                <option value="30000/1001">29.97 fps</option>
+                <option value="30">30 fps</option>
+                <option value="50">50 fps</option>
+                <option value="60">60 fps</option>
+              </select>
+            </label>
+            <label>CRF<input id="export-crf" type="number" min="0" max="51" step="1" placeholder="Auto" /></label>
+          </div>
+          <p class="help" id="export-crf-help"></p>
+        </details>
+        <div class="xp-section">
+          <h4>Folder</h4>
+          <select id="export-folder"></select>
+        </div>
+        <footer class="xp-foot">
+          <p id="export-info"></p>
+          <button id="export-go"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg><span id="export-go-label">Export</span></button>
+        </footer>
+      </form>
     </section>
     <main id="top">
       <aside id="side">
@@ -38,12 +89,15 @@
           <ol id="notes"></ol>
         </section>
         <div id="chat">
-          <button id="chat-new">Nouvelle conversation</button>
-          <ol id="chat-log"></ol>
-          <div id="chat-progress"><i class="spinner"></i><span>Claude travaille</span><span class="elapsed"></span></div>
-          <div id="chat-where"></div>
-          <textarea id="chat-text" rows="4"></textarea>
-          <button id="chat-send">Envoyer</button>
+          <header id="tasks-head"><b>Tasks</b><span id="tasks-count"></span></header>
+          <div id="tasks"></div>
+          <div id="ask">
+            <div id="chat-where"></div>
+            <div id="ask-row">
+              <textarea id="chat-text" rows="2"></textarea>
+              <button id="chat-send" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" /></svg></button>
+            </div>
+          </div>
         </div>
       </aside>
       <section id="viewer">
@@ -54,13 +108,13 @@
         <div id="stage">
           <div id="frame"><div id="hover-box" class="box" hidden></div><div id="aim-box" class="box" hidden></div><div id="place-box" class="box" hidden><i data-corner="nw"></i><i data-corner="ne"></i><i data-corner="sw"></i><i data-corner="se"></i></div></div>
           <div id="stage-message"></div>
-          <div id="hand" hidden><i class="spinner"></i><span id="hand-text"></span><span id="hand-time" class="elapsed"></span><button id="hand-button"></button><button id="hand-leave" class="plain" title="Garder la main">✕</button></div>
+          <div id="hand" hidden><i class="spinner"></i><span id="hand-text"></span><span id="hand-time" class="elapsed"></span><button id="hand-button"></button><button id="hand-leave" class="plain" title="Keep control">✕</button></div>
         </div>
         <footer id="transport">
           <div id="view-info">
-            <select id="view-zoom" title="Zoom de l'image" aria-label="Zoom de l'image">
+            <select id="view-zoom" title="Picture zoom" aria-label="Picture zoom">
               <option id="view-now" value="" hidden></option>
-              <option value="fit">Ajuster</option>
+              <option value="fit">Fit</option>
               <option value="0.25">25 %</option>
               <option value="0.5">50 %</option>
               <option value="1">100 %</option>
@@ -70,39 +124,90 @@
             </select>
             <div class="field"><b id="timecode">0:00:00:00</b><small id="frames"></small></div>
           </div>
-          <button id="play" aria-label="Lecture"></button>
-          <label id="total-label">Durée du film <input id="total" type="text" spellcheck="false" autocomplete="off" disabled /></label>
+          <button id="play" aria-label="Play"></button>
+          <label id="total-label">Film duration <input id="total" type="text" spellcheck="false" autocomplete="off" disabled /></label>
         </footer>
       </section>
       <aside id="settings" hidden>
-        <header>Réglages</header>
+        <header>Settings</header>
         <div id="settings-list"></div>
-        <button id="settings-apply" hidden disabled>Appliquer</button>
+        <button id="settings-apply" hidden disabled>Apply</button>
       </aside>
     </main>
     <div id="splitter"></div>
     <section id="timeline">
       <header id="tl-head">
         <div id="tabs" role="tablist"></div>
-        <button id="new-shot" title="Décrire un nouveau plan à Claude" aria-label="Nouveau plan">+</button>
+        <button id="new-shot" title="Describe a new shot to Claude" aria-label="New shot">+</button>
         <span id="status" role="status"></span>
       </header>
       <div id="scroll" tabindex="-1">
         <div id="sheet">
-          <div id="ruler-row"><div class="name"></div><div id="ruler"></div><div id="work"><div id="work-on" title="Partie à exporter. Double-clic : tout le film"></div><i id="work-from" title="Début de l'export"></i><i id="work-to" title="Fin de l'export"></i></div></div>
+          <div id="ruler-row"><div class="name"></div><div id="ruler"></div><div id="work"><div id="work-on" title="Range to export. Double-click: the whole film"></div><i id="work-from" title="Export start"></i><i id="work-to" title="Export end"></i></div></div>
           <div id="rows"></div>
           <div id="playhead"></div>
           <div id="drop-line" hidden></div>
+          <div id="cut" hidden><button id="cut-add" title="New transition" aria-label="New transition"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button></div>
+          <div id="new-hint" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></div>
+          <div id="new-ghost" hidden><i class="ghost-edge" data-edge="start"></i><span id="new-ghost-text"></span><span id="new-ghost-time" class="elapsed"></span><i class="ghost-edge" data-edge="end"></i></div>
         </div>
       </div>
       <footer id="tl-foot">
-        <span class="keys">Espace lecture · ←→ image · ⇧←→ seconde · C couper · ⌫ supprimer · double-clic ouvrir le plan · ⌘Z annuler · N retour · glisse un fichier ici pour l'ajouter</span>
-        <input id="zoom" type="range" min="0" max="1" step="0.001" value="0" aria-label="Zoom de la timeline" />
+        <span class="keys">Space play · ←→ frame · ⇧←→ second · C cut · ⌫ delete · double-click open shot · ⌘Z undo · N note · drop a file here to add it</span>
+        <input id="zoom" type="range" min="0" max="1" step="0.001" value="0" aria-label="Timeline zoom" />
       </footer>
     </section>
+    <form id="shot-pop" hidden>
+      <i id="shot-arrow"></i>
+      <header>
+        <div><b>New shot</b><small id="shot-when"></small></div>
+        <button type="button" id="shot-close" class="xp-icon" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </header>
+      <textarea id="shot-text" rows="4" placeholder="What happens in this shot? What we see, the motion, the mood…"></textarea>
+      <label id="shot-drop">
+        <input id="shot-files" type="file" multiple hidden />
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg>
+        <span>Drop or paste images, videos, sounds, or <u>browse</u></span>
+      </label>
+      <ul id="shot-media"></ul>
+      <input id="shot-link" type="url" spellcheck="false" autocomplete="off" placeholder="Paste a link, then Enter" />
+      <ul id="shot-links"></ul>
+      <footer>
+        <button type="button" id="shot-delete" class="plain">Delete</button>
+        <small>⌘Enter</small>
+        <button id="shot-create">Create shot</button>
+      </footer>
+    </form>
+    <form id="tr-pop" hidden>
+      <i id="tr-arrow"></i>
+      <header><div><b id="tr-title">New transition</b><small id="tr-when"></small></div><button type="button" id="tr-close" class="xp-icon" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button></header>
+      <div id="tr-kinds">
+        <button type="button" value="dip" class="on"><span class="tr-demo d-dip" aria-hidden="true"><i class="b"></i><i class="a"></i><i class="c"></i></span>Dip<small>fades to a colour and back</small></button>
+        <button type="button" value="flash"><span class="tr-demo d-flash" aria-hidden="true"><i class="b"></i><i class="a"></i><i class="c"></i></span>Flash<small>a white flash</small></button>
+        <button type="button" value="wipe"><span class="tr-demo d-wipe" aria-hidden="true"><i class="b"></i><i class="a"></i><i class="c"></i></span>Wipe<small>a panel sweeps across</small></button>
+        <button type="button" value="iris"><span class="tr-demo d-iris" aria-hidden="true"><i class="b"></i><i class="a"></i><i class="c"></i></span>Iris<small>a circle closes and opens</small></button>
+        <button type="button" value="bars"><span class="tr-demo d-bars" aria-hidden="true"><i class="b"></i><i class="a"></i><i class="c"></i><i class="c"></i><i class="c"></i></span>Bars<small>bands cover and uncover</small></button>
+        <button type="button" value="custom"><span class="tr-demo d-morph" aria-hidden="true"><i class="m"></i></span>Custom<small>morph or anything, made by Claude</small></button>
+      </div>
+      <div id="tr-params">
+        <label data-for="dip flash wipe iris bars">Duration<div class="seg" data-param="duration"><button type="button" value="0.25">0.25 s</button><button type="button" value="0.5">0.5 s</button><button type="button" value="1">1 s</button><button type="button" value="2">2 s</button></div></label>
+        <label data-for="wipe bars">Direction<div class="seg" data-param="direction"><button type="button" value="left" title="Towards the left" aria-label="Towards the left">←</button><button type="button" value="right" title="Towards the right" aria-label="Towards the right">→</button><button type="button" value="up" title="Upwards" aria-label="Upwards">↑</button><button type="button" value="down" title="Downwards" aria-label="Downwards">↓</button></div></label>
+        <label data-for="dip wipe iris bars">Colour<div class="seg" data-param="color"><button type="button" value="#000000">Black</button><button type="button" value="#ffffff">White</button><button type="button" value="#f7cc3c">Yellow</button></div></label>
+        <label data-for="dip wipe iris bars">Ease<div class="seg" data-param="ease"><button type="button" value="smooth">Smooth</button><button type="button" value="linear">Linear</button><button type="button" value="snappy">Snappy</button></div></label>
+      </div>
+      <textarea id="tr-text" rows="2" placeholder="Describe it: what should turn into what, how fast…"></textarea>
+      <footer><button type="button" id="tr-remove" hidden>Remove</button><small id="tr-note">Instant · ⌘Enter</small><button id="tr-go">Add transition</button></footer>
+    </form>
+    <div id="miss-pop" hidden>
+      <i id="miss-arrow"></i>
+      <header><b><span class="miss-dot"></span>Missing material</b><button type="button" id="miss-close" class="xp-icon" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button></header>
+      <p id="miss-text"></p>
+      <footer><button id="miss-trim">Trim back</button><button id="miss-fill">Fill with Claude</button></footer>
+    </div>
+    <div id="tl-menu" role="menu" hidden></div>
     <section id="home" hidden>
       <div id="home-inner">
-        <header><h1>Projets</h1><button id="open">Ouvrir un dossier…</button></header>
+        <header><h1>Projects</h1><button id="open">Open a folder…</button></header>
         <p id="home-message" role="status"></p>
         <ol id="projects"></ol>
       </div>

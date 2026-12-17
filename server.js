@@ -14,6 +14,7 @@ import { runTurn } from "./lib/claude.js";
 import { editFilm, publicFilm, readFilm } from "./lib/film.js";
 import { NOTES_FILE, placeNote, readNotes, writeNotes } from "./lib/notes.js";
 import { readSettings, writeSetting } from "./lib/settings.js";
+import { DEFAULTS as TR_DEFAULTS, KINDS as TR_KINDS, transitionFile, writeParams } from "./lib/transitions.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = join(HERE, "public");
@@ -40,6 +41,37 @@ const listeners = new Set();
 const tell = (type, data = {}) => {
   for (const res of listeners) res.write(`data: ${JSON.stringify({ type, ...data })}\n\n`);
 };
+
+// The editor's own code (server or page) changed on disk since this server started: the page says so and offers a restart.
+const codeStamp = () =>
+  Math.max(
+    ...[
+      join(HERE, "server.js"),
+      ...readdirSync(join(HERE, "lib")).filter((f) => f.endsWith(".js")).map((f) => join(HERE, "lib", f)),
+      ...readdirSync(join(HERE, "public")).filter((f) => /\.(js|css|html)$/.test(f)).map((f) => join(HERE, "public", f)), // the page too
+    ].map(
+      (f) => statSync(f).mtimeMs,
+    ),
+  );
+const bootStamp = codeStamp();
+let stale = false;
+setInterval(() => {
+  if (!stale && codeStamp() > bootStamp) (stale = true), tell("stale");
+}, 2000).unref();
+
+/** Starts the same server again, with the new code, then leaves. The page reloads when it is back. */
+function restart() {
+  if (turn) throw new Error("Claude is working: wait, or stop it first.");
+  if (exporting) throw new Error("An export is running: wait for it to finish.");
+  setTimeout(() => {
+    closeFilm();
+    server.closeAllConnections();
+    server.close();
+    spawn(process.execPath, process.argv.slice(1), { cwd: process.cwd(), env: { ...process.env, EDITOR_RESTART: "1" }, detached: true, stdio: "ignore" }).unref();
+    process.exit(0);
+  }, 150);
+  return { ok: true };
+}
 
 const indexOf = (dir) => join(dir, "index.html");
 const readIndex = () => readFileSync(indexOf(film.dir), "utf8");
@@ -110,7 +142,7 @@ function startPreview(target) {
     if (film === target) tell("preview-failed", { message: why });
   };
   child.on("error", (e) => failed(e.message));
-  child.on("exit", () => film === target && failed(log.trim().split("\n").at(-1) || "HyperFrames s'est arrêté."));
+  child.on("exit", () => film === target && failed(log.trim().split("\n").at(-1) || "HyperFrames stopped."));
 }
 
 function watchFilm(target) {
@@ -153,7 +185,7 @@ function watchFilm(target) {
 }
 
 function openFilm(dir) {
-  if (!existsSync(indexOf(dir))) throw new Error("Ce dossier n'a pas d'index.html : ce n'est pas un projet HyperFrames.");
+  if (!existsSync(indexOf(dir))) throw new Error("This folder has no index.html: it is not a HyperFrames project.");
   readFilmIn(dir);
   closeFilm();
   film = { dir, chat: readChat(dir), version: hyperframesVersion(dir), undo: [], redo: [], added: new Set(), backedUp: false, openedAt: Date.now() };
@@ -226,7 +258,7 @@ function state() {
 function changeSettings({ key, values }) {
   const clip = readFilm(readIndex(), sourceDuration).clips.find((c) => c.key === key);
   const before = clip?.kind === "scene" ? readText(film.dir, clip.src) : null;
-  if (before === null) throw new Error("Ce plan n'existe plus.");
+  if (before === null) throw new Error("This shot no longer exists.");
   const after = Object.entries(values).reduce((html, [id, value]) => writeSetting(html, id, value), before);
   if (after !== before) {
     writeFileSync(join(film.dir, clip.src), after);
@@ -249,14 +281,74 @@ function edit(op) {
   return { ...state(), created, warnings };
 }
 
+/** Lays one of the editor's transitions over the cut between two shots, or changes the one there.
+ *  Its scene file and index.html change together, as one undo step. No Claude. */
+function setTransition({ a, b, kind, params = {}, id = null }) {
+  needFilm();
+  if (!TR_KINDS.includes(kind)) throw new Error(`Unknown transition: ${kind}`);
+  let html = readIndex();
+  let read = readFilm(html, sourceDuration);
+  const first = read.clips.find((c) => c.key === a);
+  const second = read.clips.find((c) => c.key === b);
+  if (!first || !second) throw new Error("One of the two shots no longer exists.");
+  const p = { ...TR_DEFAULTS, ...params };
+  const duration = Math.max(0.1, Number(p.duration) || 0.5);
+  const old = id ? read.clips.find((c) => c.transition && c.id === id) : null;
+  if (old) html = editFilm(html, { type: "delete", keys: [old.key] }, sourceDuration).html;
+  read = readFilm(html, sourceDuration);
+  if (!id) {
+    const base = `tr-${first.id}-${second.id}`.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+    id = base;
+    for (let n = 2; html.includes(`id="${id}"`) || existsSync(join(film.dir, "compositions", `${id}.html`)); n++) id = `${base}-${n}`;
+  }
+  const src = `compositions/${id}.html`;
+  const fileBefore = readText(film.dir, src);
+  const fileAfter = transitionFile({ id, kind, params: p, width: read.width, height: read.height });
+  const indexBefore = readIndex();
+  html = editFilm(
+    html,
+    { type: "transition", id, src, start: second.start - duration / 2, duration, kind, between: `${first.id} ${second.id}`, params: writeParams(p) },
+    sourceDuration,
+  ).html;
+  mkdirSync(join(film.dir, "compositions"), { recursive: true });
+  writeFileSync(join(film.dir, src), fileAfter);
+  write(html);
+  film.undo.push([
+    { name: src, before: fileBefore, after: fileAfter },
+    { name: "index.html", before: indexBefore, after: html },
+  ]);
+  film.redo = [];
+  film.chat.changes.push(`transition ${kind} between ${first.id} and ${second.id}`);
+  return state();
+}
+
+/** Takes a transition off its cut: its host and its file, as one undo step. */
+function removeTransition({ id }) {
+  needFilm();
+  const before = readIndex();
+  const clip = readFilm(before, sourceDuration).clips.find((c) => c.transition && c.id === id);
+  if (!clip) throw new Error("This transition no longer exists.");
+  const html = editFilm(before, { type: "delete", keys: [clip.key] }, sourceDuration).html;
+  const fileBefore = readText(film.dir, clip.src);
+  write(html);
+  rmSync(join(film.dir, clip.src), { force: true });
+  film.undo.push([
+    { name: "index.html", before, after: html },
+    { name: clip.src, before: fileBefore, after: null },
+  ]);
+  film.redo = [];
+  film.chat.changes.push(`transition removed between ${clip.between}`);
+  return state();
+}
+
 function travel(from, to, side) {
   const step = from.at(-1);
-  if (!step) throw new Error(side === "undo" ? "Rien à annuler." : "Rien à rétablir.");
+  if (!step) throw new Error(side === "undo" ? "Nothing to undo." : "Nothing to redo.");
   const [left, right] = side === "undo" ? ["after", "before"] : ["before", "after"];
   const files = step.filter((f) => {
     if (readText(film.dir, f.name) === f[left]) return true;
     if (f.name === NOTES_FILE) return false; // notes written since then are worth more than the undo
-    throw new Error(`${f.name} a été modifié ailleurs depuis : annulation impossible.`);
+    throw new Error(`${f.name} was changed elsewhere since: cannot undo.`);
   });
   for (const f of files) {
     if (f.name === "index.html") write(f[right]);
@@ -274,12 +366,38 @@ let turn = null; // { run, over, taken, noted }: Claude at work on the film
 
 const ownFolder = (dir) => join(dir, ".hyperframes", "editor-light");
 const chatFile = (dir) => join(ownFolder(dir), "chat.json");
-const emptyChat = () => ({ session: null, status: "idle", messages: [], changes: [], request: "" });
+const emptyChat = () => ({ status: "idle", tasks: [], transitions: [], changes: [] });
+// A transition asked for on a cut: { id, a, b (clip keys), at, kind, task }, drawn on the timeline until removed.
+// A task is one request and what followed it: its own Claude conversation, tied to a clip or a new shot.
+// status: queued, running, needs (Claude ended on a question), done, failed, stopped (the person took over)
+const ENDED = new Set(["needs", "done", "failed", "stopped"]);
+let taskCount = 0;
+const newTask = (about, key, request) => ({
+  id: `t${Date.now().toString(36)}${(taskCount++).toString(36)}`,
+  about,
+  key,
+  status: "queued",
+  session: null,
+  messages: [{ role: "user", text: request }],
+  prompt: "",
+  at: Date.now(),
+  ended: null,
+});
 
 function readChat(dir) {
   try {
-    const chat = { ...emptyChat(), ...JSON.parse(readFileSync(chatFile(dir), "utf8")) };
-    if (chat.status === "working") chat.status = "paused"; // the editor was closed on it
+    const saved = JSON.parse(readFileSync(chatFile(dir), "utf8"));
+    const chat = { ...emptyChat(), ...saved };
+    if (!saved.tasks && saved.messages?.length) {
+      // the single conversation of the earlier versions becomes one finished task
+      const old = newTask("Earlier conversation", null, "");
+      chat.tasks = [{ ...old, status: "done", session: saved.session ?? null, messages: saved.messages, ended: Date.now() }];
+    }
+    delete chat.messages;
+    delete chat.session;
+    delete chat.request;
+    for (const t of chat.tasks) if (["running", "held", "queued"].includes(t.status)) t.status = "stopped"; // the editor was closed on it
+    chat.status = "idle";
     return chat;
   } catch {
     return emptyChat();
@@ -291,8 +409,9 @@ function saveChat(target) {
   writeFileSync(chatFile(target.dir), JSON.stringify(target.chat, null, 2));
 }
 
-const publicChat = ({ status, messages, since }) => ({ status, messages, since });
+const publicChat = ({ status, since, tasks, transitions = [] }) => ({ status, since, tasks: tasks.map(({ prompt, ...t }) => t), transitions });
 const tellChat = (target) => film === target && tell("chat", { chat: publicChat(target.chat) });
+const taskOf = (id) => film.chat.tasks.find((t) => t.id === id) ?? (() => { throw new Error("This task no longer exists."); })();
 
 const readText = (dir, name) => {
   try {
@@ -316,7 +435,7 @@ function differences(before, after) {
     .filter((f) => f.before !== f.after);
 }
 
-function contextOf({ time = 0, key = null, selected = [], newShot = null, opened = null, target = null }) {
+function contextOf({ time = 0, key = null, selected = [], newShot = null, newLength = null, media = [], links = [], opened = null, target = null }) {
   const { clips } = readFilm(readIndex(), sourceDuration);
   const lines = [`Playhead: ${time.toFixed(2)} s, on ${placeNote(clips.find((c) => c.key === key), time)}`];
   const inside = clips.find((c) => c.key === opened);
@@ -335,49 +454,62 @@ function contextOf({ time = 0, key = null, selected = [], newShot = null, opened
   const chosen = clips.filter((c) => selected.includes(c.key));
   if (chosen.length)
     lines.push(`Selected: ${chosen.map((c) => `#${c.id} (${c.src ?? "index.html"}, ${c.start} s to ${(c.start + c.duration).toFixed(2)} s)`).join(", ")}`);
-  if (newShot !== null) lines.push(`The person clicked "+": create a NEW shot and mount it at ${newShot.toFixed(3)} s.`);
+  if (newShot !== null)
+    lines.push(`The person asked for a NEW shot: create it and mount it at ${newShot.toFixed(3)} s${newLength ? `, lasting ${newLength.toFixed(3)} s` : ""}.`);
+  if (media.length) lines.push(`Media the person gave for it, already in the film: ${media.join(", ")}. Use them.`);
+  if (links.length) lines.push(`Links the person gave for it: ${links.join(" ")}. Read them; download what the shot needs into assets/.`);
   if (film.chat.changes.length)
     lines.push(`The person edited the film since your last turn (${film.chat.changes.slice(-20).join("; ")}). Read index.html again before you change it.`);
   return lines.join("\n");
 }
 
-function startTurn(prompt) {
+function startTurn(task, prompt) {
   const target = film;
   const { chat } = target;
   backUp();
   const before = photograph(target.dir);
+  task.status = "running";
+  task.prompt = prompt;
   chat.status = "working";
   chat.since = Date.now();
   chat.changes = [];
   saveChat(target);
+  let failed = false;
 
   const on = (news) => {
-    if (news.type === "session") chat.session = news.id;
+    if (news.type === "session") task.session = news.id;
     else if (news.type === "text") {
-      if (chat.messages.at(-1)?.role !== "claude") chat.messages.push({ role: "claude", text: "" });
-      chat.messages.at(-1).text += news.text;
-      if (film === target) tell("chat-text", { text: news.text });
+      if (task.messages.at(-1)?.role !== "claude") task.messages.push({ role: "claude", text: "" });
+      task.messages.at(-1).text += news.text;
+      if (film === target) tell("chat-text", { id: task.id, text: news.text });
       return;
-    } else if (news.type === "block") chat.messages.push({ role: "claude", text: "" });
-    else chat.messages.push({ role: news.type, text: news.text });
+    } else if (news.type === "block") task.messages.push({ role: "claude", text: "" });
+    else {
+      if (news.type === "error") failed = true;
+      task.messages.push({ role: news.type, text: news.text });
+    }
     tellChat(target);
   };
   const launch = (sessionId) => runTurn({ dir: target.dir, env: ENV, prompt, sessionId, on });
 
-  const mine = { run: launch(chat.session), taken: false, noted: false };
+  const mine = { task, run: launch(task.session), taken: false, dropped: false, noted: false };
   turn = mine;
   mine.over = (async () => {
     const { lost } = await mine.run.over;
     if (lost && !mine.taken && film === target) {
       // Claude no longer has this conversation: start a new one with the same message.
-      chat.session = null;
+      task.session = null;
       mine.run = launch(null);
       await mine.run.over;
     }
     const files = differences(before, photograph(target.dir)).filter((f) => f.name !== NOTES_FILE || !mine.noted);
     turn = null;
-    chat.messages = chat.messages.filter((m) => m.text).slice(-200);
-    chat.status = mine.taken || film !== target ? "paused" : "idle";
+    task.messages = task.messages.filter((m) => m.text).slice(-200);
+    const said = task.messages.filter((m) => m.role === "claude").at(-1)?.text.trim() ?? "";
+    mine.held = 0;
+    task.status = mine.taken ? "stopped" : failed ? "failed" : /\?\s*$/.test(said.split("\n").at(-1)) ? "needs" : "done";
+    task.ended = Date.now();
+    chat.status = mine.taken && !mine.dropped ? "paused" : film !== target ? "paused" : "idle";
     saveChat(target);
     if (film !== target) return;
     if (files.length) {
@@ -388,12 +520,22 @@ function startTurn(prompt) {
     tellChat(target);
     if (files.length || target.missed) tell("film-changed"); // missed: a picture or sound replaced in assets/
     target.missed = false;
+    if (chat.status === "idle") nextTask();
   })().catch((error) => {
     turn = null;
-    chat.status = "paused";
-    chat.messages.push({ role: "error", text: error.message });
+    task.status = "failed";
+    task.ended = Date.now();
+    chat.status = "idle";
+    task.messages.push({ role: "error", text: error.message });
     tellChat(target);
   });
+}
+
+/** The next request in line, once Claude is free and the person has not taken over. */
+function nextTask() {
+  if (turn || !film || film.chat.status !== "idle") return;
+  const next = film.chat.tasks.filter((t) => t.status === "queued").sort((a, b) => a.at - b.at)[0];
+  if (next) startTurn(next, next.prompt);
 }
 
 /** The person touches the film: Claude stops first, and can be given the hand back afterwards. */
@@ -404,24 +546,88 @@ async function takeHand() {
   await turn.over;
 }
 
-function chatWith({ text, ...where }) {
-  if (turn) throw new Error("Claude travaille déjà. Reprends la main pour lui écrire.");
+/** A new request (a new task), or one more message in a task. It waits in line while Claude works. */
+function chatWith({ text, task: id = null, about = "Film", transition = null, ...where }) {
   const clean = String(text ?? "").trim();
-  if (!clean) throw new Error("Écris d'abord un message.");
+  if (!clean) throw new Error("Write a message first.");
   const prompt = `[Editor context]\n${contextOf(where)}\n\n[Request]\n${clean}`;
-  film.chat.messages.push({ role: "user", text: clean });
-  film.chat.request = prompt;
-  startTurn(prompt);
+  let task;
+  if (id) {
+    task = taskOf(id);
+    if (["running", "held", "queued"].includes(task.status)) throw new Error("This task is still running.");
+    task.messages.push({ role: "user", text: clean });
+    task.status = "queued";
+  } else {
+    task = newTask(String(about).slice(0, 80), where.key ?? null, clean);
+    film.chat.tasks.push(task);
+  }
+  task.prompt = prompt;
+  task.at = Date.now();
+  if (transition && !id) {
+    film.chat.transitions ??= [];
+    film.chat.transitions.push({ id: `x${task.id}`, a: transition.a, b: transition.b, at: transition.at, kind: transition.kind, params: transition.params ?? null, task: task.id });
+  } else if (transition) {
+    const known = film.chat.transitions?.find((x) => x.task === id);
+    if (known) Object.assign(known, { kind: transition.kind, params: transition.params ?? null });
+  }
+  saveChat(film);
+  if (!turn && film.chat.status !== "working") {
+    if (film.chat.status === "paused") film.chat.status = "idle"; // a new request ends the pause
+    startTurn(task, prompt);
+  } else tellChat(film);
+  return { chat: publicChat(film.chat), task: task.id };
+}
+
+/** A stopped task goes on: the one named, or the last one stopped. It waits in line if Claude is busy. */
+function handBack({ task: id = null, ...where }) {
+  const task = id ? taskOf(id) : film.chat.tasks.filter((t) => t.status === "stopped").sort((a, b) => b.ended - a.ended)[0];
+  if (!task || task.status !== "stopped") return { chat: publicChat(film.chat) };
+  task.messages.push({ role: "step", text: "You handed back to Claude" });
+  task.prompt =
+    `[Editor context]\n${contextOf(where)}\n\nThe person took over the editor while you were working and now hands it back. ` +
+    `Keep their changes, check what you had already done, and finish this request:\n\n${task.prompt.replace(/^[\s\S]*?\[Request\]\n/, "")}`;
+  task.status = "queued";
+  task.at = Date.now();
+  if (film.chat.status === "paused") film.chat.status = "idle";
+  saveChat(film);
+  if (!turn) startTurn(task, task.prompt);
+  else tellChat(film);
   return { chat: publicChat(film.chat) };
 }
 
-function handBack(where) {
-  if (turn || film.chat.status !== "paused") return { chat: publicChat(film.chat) };
-  film.chat.messages.push({ role: "step", text: "Tu as rendu la main à Claude" });
-  startTurn(
-    `[Editor context]\n${contextOf(where)}\n\nThe person took over the editor while you were working and now hands it back. ` +
-      `Keep their changes, check what you had already done, and finish this request:\n\n${film.chat.request}`,
-  );
+/** Freezes the running task where it is, or lets it go on. The film stays as Claude left it meanwhile. */
+function holdTask(hold) {
+  needFilm();
+  const chat = film.chat;
+  if (!turn || !!turn.held === hold) return { chat: publicChat(chat) };
+  if (hold) {
+    turn.run.pause();
+    turn.held = Date.now();
+    turn.task.status = "held";
+    chat.status = "held";
+  } else {
+    turn.run.resume();
+    chat.since += Date.now() - turn.held; // the time on hold does not count
+    turn.held = 0;
+    turn.task.status = "running";
+    chat.status = "working";
+  }
+  saveChat(film);
+  tellChat(film);
+  return { chat: publicChat(chat) };
+}
+
+async function deleteTask({ id }) {
+  const task = taskOf(id);
+  if (turn?.task === task) {
+    turn.dropped = turn.taken = true;
+    turn.run.stop();
+    await turn.over;
+    film.chat.status = "idle";
+  }
+  film.chat.tasks = film.chat.tasks.filter((t) => t !== task);
+  saveChat(film);
+  nextTask();
   return { chat: publicChat(film.chat) };
 }
 
@@ -439,8 +645,8 @@ const probe = (path) =>
   new Promise((done, fail) => {
     const args = ["-v", "error", "-show_entries", "format=duration:stream=codec_type,codec_name", "-of", "json", path];
     execFile("ffprobe", args, { env: ENV }, (error, out) => {
-      if (error?.code === "ENOENT") return fail(new Error("ffprobe est introuvable : installe ffmpeg pour ajouter des médias."));
-      if (error) return fail(new Error("Ce fichier est illisible."));
+      if (error?.code === "ENOENT") return fail(new Error("ffprobe not found: install ffmpeg to add media."));
+      if (error) return fail(new Error("This file cannot be read."));
       const { format, streams = [] } = JSON.parse(out);
       done({ duration: Number.parseFloat(format?.duration) || null, streams });
     });
@@ -452,8 +658,9 @@ async function addMedia(req, params) {
   const target = film;
   const original = basename(params.get("name") ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   const ext = extname(original).slice(1).toLowerCase();
-  const kind = Object.keys(MEDIA).find((k) => MEDIA[k].includes(ext));
-  if (!kind) throw new Error(`Format non pris en charge : ${original}. Utilise mp4, mov, png, jpg, mp3 ou wav.`);
+  const keep = params.get("keep") === "1"; // only copied into the film, for Claude to use in a new shot
+  const kind = Object.keys(MEDIA).find((k) => MEDIA[k].includes(ext)) ?? (keep && ext ? "file" : null);
+  if (!kind) throw new Error(`Format not supported: ${original}. Use mp4, mov, png, jpg, mp3 or wav.`);
   const name = original.slice(0, -ext.length - 1).replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || kind;
   const at = Math.min(Math.max(Number(params.get("at")) || 0, 0), readFilmIn(target.dir).duration);
 
@@ -465,15 +672,15 @@ async function addMedia(req, params) {
     await pipeline(req, createWriteStream(temp));
     let duration = IMAGE_SECONDS;
     let sound = false;
-    if (kind !== "image") {
+    if (!keep && kind !== "image") {
       const media = await probe(temp);
-      if (!media.duration) throw new Error(`Durée introuvable : ${original}.`);
+      if (!media.duration) throw new Error(`Duration not found: ${original}.`);
       if (media.streams.some((s) => /^(prores|dnxhd)$/.test(s.codec_name)))
-        throw new Error(`${original} est en ProRes ou DNxHD : exporte-le en mp4 H.264 pour le voir ici.`);
+        throw new Error(`${original} is ProRes or DNxHD: export it as H.264 mp4 to see it here.`);
       duration = media.duration;
       sound = media.streams.some((s) => s.codec_type === "audio");
     }
-    if (film !== target) throw new Error("Le projet a changé pendant l'ajout.");
+    if (film !== target) throw new Error("The project changed while adding.");
 
     let file = `${name}.${ext}`;
     const path = () => join(target.dir, ADDED, file);
@@ -484,6 +691,7 @@ async function addMedia(req, params) {
       target.added.add(`${ADDED}/${file}`);
       renameSync(temp, path());
     }
+    if (keep) return { src: `${ADDED}/${file}` };
     await takeHand();
     const track = params.has("track") ? Number(params.get("track")) : null;
     return edit({ type: "add", src: `${ADDED}/${file}`, kind, name, at, duration, sound, track });
@@ -496,38 +704,53 @@ async function addMedia(req, params) {
 
 const SIZES = { 720: "720p", 1080: "1080p", 2160: "4K" }; // by the picture's short side
 
+// How each format is reduced to 720p by ffmpeg, keeping what HyperFrames chose: transparency for WebM and MOV.
+const FORMATS = {
+  mp4: (crf) => ["-c:v", "libx264", "-preset", "slow", "-crf", String(crf ?? 16), "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+  webm: (crf) => ["-c:v", "libvpx-vp9", "-crf", String(crf ?? 18), "-b:v", "0", "-pix_fmt", "yuva420p"],
+  mov: () => ["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"],
+};
+const RATES = { "24000/1001": 24000 / 1001, 24: 24, 25: 25, "30000/1001": 30000 / 1001, 30: 30, 50: 50, 60: 60 };
+const HOME = process.env.HOME;
+
 const STAGES = {
-  compile: "Préparation",
-  extract_video: "Lecture des vidéos",
-  process_audio: "Préparation du son",
-  start_browsers: "Démarrage",
-  capture: "Création des images",
-  encode: "Encodage",
-  assemble: "Assemblage",
-  reduce: "Passage en 720p",
+  compile: "Preparing",
+  extract_video: "Reading videos",
+  process_audio: "Preparing audio",
+  start_browsers: "Starting",
+  capture: "Rendering frames",
+  encode: "Encoding",
+  assemble: "Assembling",
+  reduce: "Scaling to 720p",
 };
 
 /** Exports the film, or the part between `from` and `to`, into renders/. */
-function startExport({ from = 0, to = null, size = 1080, label = "film" }) {
-  if (exporting) throw new Error("Un export est déjà en cours.");
+function startExport({ from = 0, to = null, size = 1080, label = "film", format = "mp4", rate = null, crf = null, folder = "renders" }) {
+  if (exporting) throw new Error("An export is already running.");
   const target = film;
   const { duration, width, height, fps, clips } = publicFilm(readFilmIn(target.dir));
   const end = Math.min(to ?? duration, duration);
-  if (!SIZES[size]) throw new Error("Résolution inconnue.");
-  if (!(from >= 0 && end - from >= 1 / fps - 1e-6)) throw new Error("La fin doit être après le début.");
+  if (!SIZES[size]) throw new Error("Unknown resolution.");
+  if (!FORMATS[format]) throw new Error("Unknown format.");
+  if (rate !== null && !RATES[rate]) throw new Error("Unknown frame rate.");
+  if (crf !== null && !(Number.isInteger(crf) && crf >= 0 && crf <= 51)) throw new Error("CRF goes from 0 to 51.");
+  if (crf !== null && format === "mov") throw new Error("MOV has no CRF: leave the field blank.");
+  const outFps = rate ? RATES[rate] : fps;
+  if (!(from >= 0 && end - from >= 1 / fps - 1e-6)) throw new Error("The end must come after the start.");
 
-  const folder = join(target.dir, "renders");
-  mkdirSync(folder, { recursive: true });
+  const place = folder === "renders" ? join(target.dir, "renders") : folder === "downloads" ? join(HOME, "Downloads") : resolve(String(folder));
+  if (folder !== "renders" && !(existsSync(place) && statSync(place).isDirectory())) throw new Error(`Folder not found: ${place}`);
+  mkdirSync(place, { recursive: true });
   const part = String(label).replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "extrait";
   const now = new Date();
   const two = (n) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}_${two(now.getHours())}-${two(now.getMinutes())}-${two(now.getSeconds())}`;
-  const output = join(folder, `${basename(target.dir)}_${part}_${SIZES[size]}_${stamp}.mp4`);
+  const output = join(place, `${basename(target.dir)}_${part}_${SIZES[size]}_${stamp}.${format}`);
 
   // HyperFrames has no 720p: the film is exported at its own size, then reduced.
   const short = Math.min(width, height);
   const reduce = size === 720 && short > 720;
-  if (size === 720 && short < 720) throw new Error("Ce film est plus petit que 720p.");
+  if (size === 720 && short < 720) throw new Error("This film is smaller than 720p.");
 
   // Everything is made in a folder of its own, then the finished file goes to renders/.
   mkdirSync(ownFolder(target.dir), { recursive: true });
@@ -535,10 +758,12 @@ function startExport({ from = 0, to = null, size = 1080, label = "film" }) {
     if (/^export-\d/.test(name)) rmSync(join(ownFolder(target.dir), name), { recursive: true, force: true }); // left by a stop
   const work = join(ownFolder(target.dir), `export-${Date.now()}`);
   mkdirSync(work);
-  const rendered = join(work, "film.mp4");
-  const reduced = join(work, "reduced.mp4");
+  const rendered = join(work, `film.${format}`);
+  const reduced = join(work, `reduced.${format}`);
 
-  const args = ["render", "-o", rendered];
+  const args = ["render", "-o", rendered, "--format", format];
+  if (rate) args.push("--fps", rate);
+  if (crf !== null) args.push("--crf", String(crf));
   if (from > 0 || end < duration - 1e-6) args.push("--start", from.toFixed(6), "--end", end.toFixed(6));
   if (!reduce && short !== size) {
     const shape = width === height ? "square" : width > height ? "landscape" : "portrait";
@@ -546,9 +771,9 @@ function startExport({ from = 0, to = null, size = 1080, label = "film" }) {
   }
 
   // A frame belongs to a shot when it starts inside it.
-  const first = Math.round(from * fps);
-  const frames = Math.round((end - from) * fps);
-  const frameAt = (t) => Math.min(Math.max(Math.ceil(t * fps - 1e-4) - first, 0), frames);
+  const first = Math.round(from * outFps);
+  const frames = Math.round((end - from) * outFps);
+  const frameAt = (t) => Math.min(Math.max(Math.ceil(t * outFps - 1e-4) - first, 0), frames);
   const shots = clips
     .filter((c) => c.kind !== "audio" && !c.hidden)
     .map((c) => ({ id: c.id, from: frameAt(c.start), to: frameAt(c.start + c.duration), done: 0 }))
@@ -558,7 +783,8 @@ function startExport({ from = 0, to = null, size = 1080, label = "film" }) {
   const startedAt = Date.now();
   exported = null;
   cancelled = false;
-  progress = { stage: "Démarrage", percent: 0, done: 0, frames, left: null, startedAt, shots, perShot: false };
+  const title = `${SIZES[size]} ${format.toUpperCase()}`;
+  progress = { title, stage: "Starting", percent: 0, done: 0, frames, left: null, startedAt, shots, perShot: false };
   let counting = null; // the stage whose speed is being measured: { code, at, done }
   let toldAt = 0;
   const report = (force) => {
@@ -619,7 +845,7 @@ function startExport({ from = 0, to = null, size = 1080, label = "film" }) {
     try {
       rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {} // a program still closing: the next export removes it
-    exported = cancelled ? null : { ok, message, path: ok ? output : null, size, frames, seconds: (Date.now() - startedAt) / 1000 };
+    exported = cancelled ? null : { ok, message, title, path: ok ? output : null, bytes: ok ? statSync(output).size : 0, size, frames, seconds: (Date.now() - startedAt) / 1000 };
     tell("export-done", { exported });
   };
   const run = (child, readLine, next) => {
@@ -644,17 +870,17 @@ function startExport({ from = 0, to = null, size = 1080, label = "film" }) {
           return finish(false, e.message);
         }
       }
-      finish(false, log.trim().split("\n").at(-1)?.replace(/\x1b\[[\d;]*m/g, "").trim() || "Export interrompu.");
+      finish(false, log.trim().split("\n").at(-1)?.replace(/\x1b\[[\d;]*m/g, "").trim() || "Export stopped.");
     });
   };
   const deliver = (file) => {
     renameSync(file, output);
-    finish(true, "Export terminé");
+    finish(true, "Export done");
   };
 
   const readRender = (line) => {
     if (/Waiting for another render/.test(line)) {
-      progress.stage = "Attend la fin d'un autre export";
+      progress.stage = "Waiting for another export to finish";
       report(true);
     }
     const news = /^@hf-progress (\{.*\})/.exec(line)?.[1];
@@ -677,8 +903,7 @@ function startExport({ from = 0, to = null, size = 1080, label = "film" }) {
     advance("reduce", 90, 0, frames);
     const even = (n) => 2 * Math.round((n * 720) / short / 2);
     const scale = `scale=${even(width)}:${even(height)}:flags=lanczos`;
-    const ffmpeg = ["-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-i", rendered, "-vf", scale];
-    ffmpeg.push("-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", reduced);
+    const ffmpeg = ["-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-i", rendered, "-vf", scale, ...FORMATS[format](crf), "-c:a", "copy", reduced];
     run(spawn("ffmpeg", ffmpeg, { env: ENV, detached: true, stdio: ["ignore", "pipe", "pipe"] }), readReduce, () => deliver(reduced));
   });
 }
@@ -687,7 +912,7 @@ function startExport({ from = 0, to = null, size = 1080, label = "film" }) {
 function cancelExport() {
   if (!exporting) return { ok: true };
   cancelled = true;
-  progress.stage = "Annulation…";
+  progress.stage = "Cancelling…";
   tell("export-progress", { progress });
   stop(exporting);
   return { ok: true };
@@ -695,22 +920,22 @@ function cancelExport() {
 
 /** Shows the film's folder or the last exported file in the Finder. */
 function reveal(what) {
-  const path = what === "export" ? exported?.path : film.dir;
-  if (!path || !existsSync(path)) throw new Error("Ce fichier n'existe plus à cet endroit.");
-  execFile("open", ["-R", path], () => {});
+  const path = what === "project" ? film.dir : exported?.path;
+  if (!path || !existsSync(path)) throw new Error("This file is no longer there.");
+  execFile("open", what === "file" ? [path] : ["-R", path], () => {});
   return { ok: true };
 }
 
 // ---- http ----
 
-const chooseFolder = () =>
+const chooseFolder = (prompt = "Choose a HyperFrames project") =>
   new Promise((done) => {
-    const script = 'POSIX path of (choose folder with prompt "Choisis un projet HyperFrames")';
+    const script = `POSIX path of (choose folder with prompt "${prompt}")`;
     execFile("osascript", ["-e", "activate", "-e", script], (error, out) => done(error ? null : resolve(out.trim())));
   });
 
 const needFilm = () => {
-  if (!film) throw new Error("Aucun projet ouvert.");
+  if (!film) throw new Error("No project open.");
 };
 
 const API = {
@@ -730,6 +955,7 @@ const API = {
   "POST /api/redo": async () => (needFilm(), await takeHand(), travel(film.redo, film.undo, "redo")),
   "POST /api/export": async (wanted) => (needFilm(), await takeHand(), startExport(wanted), { exporting: progress }),
   "POST /api/export-stop": () => cancelExport(),
+  "POST /api/choose-folder": async () => ({ dir: await chooseFolder("Choose the export folder") }),
   "POST /api/reveal": ({ what }) => (needFilm(), reveal(what)),
   "POST /api/chat": (message) => (needFilm(), chatWith(message)),
   "POST /api/chat-stop": async () => (needFilm(), await takeHand(), { chat: publicChat(film.chat) }),
@@ -738,15 +964,21 @@ const API = {
     needFilm();
     if (!turn) film.chat.status = "idle";
     saveChat(film);
+    nextTask();
     return { chat: publicChat(film.chat) };
   },
-  "POST /api/chat-new": async () => {
+  "POST /api/task-delete": (body) => (needFilm(), deleteTask(body)),
+  "POST /api/restart": () => restart(),
+  "POST /api/task-pause": () => holdTask(true),
+  "POST /api/transition": async (op) => (await takeHand(), setTransition(op)),
+  "POST /api/transition-remove": async (op) => (await takeHand(), removeTransition(op)),
+  "POST /api/transition-forget": ({ id }) => {
     needFilm();
-    await takeHand();
-    film.chat = emptyChat();
+    film.chat.transitions = (film.chat.transitions ?? []).filter((x) => x.id !== id);
     saveChat(film);
     return { chat: publicChat(film.chat) };
   },
+  "POST /api/task-resume": () => holdTask(false),
   "POST /api/note": ({ time, key, text }) => {
     needFilm();
     const clip = readFilm(readIndex(), sourceDuration).clips.find((c) => c.key === key);
@@ -778,7 +1010,7 @@ const readBody = async (req) => {
 
 /** The preview comes from HyperFrames, passed through here so the page can reach inside it. */
 function passToPreview(req, res, url) {
-  if (!film?.playPort) return json(res, 503, { error: "La preview n'est pas prête." });
+  if (!film?.playPort) return json(res, 503, { error: "The preview is not ready." });
   // HyperFrames seals the preview unless the browser's own Sec-Fetch-Site says the page is ours,
   // so that header goes through untouched. Only our address is swapped for the one it knows.
   const headers = Object.fromEntries(
@@ -802,7 +1034,7 @@ function passToPreview(req, res, url) {
       answer.pipe(res);
     },
   );
-  upstream.on("error", () => (res.headersSent ? res.destroy() : json(res, 502, { error: "La preview ne répond pas." })));
+  upstream.on("error", () => (res.headersSent ? res.destroy() : json(res, 502, { error: "The preview is not answering." })));
   res.on("close", () => upstream.destroy());
   upstream.end();
 }
@@ -813,12 +1045,13 @@ const server = http.createServer(async (req, res) => {
   // Other websites must not be able to drive this server.
   const origin = req.headers.origin;
   if (!isLocal(req.headers.host) || (origin && origin !== `http://${req.headers.host}`))
-    return json(res, 403, { error: "Refusé." });
+    return json(res, 403, { error: "Refused." });
 
   const url = new URL(req.url, "http://localhost");
   if (url.pathname === "/events") {
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
     res.write(": ok\n\n");
+    if (stale) res.write(`data: ${JSON.stringify({ type: "stale" })}\n\n`);
     listeners.add(res);
     req.on("close", () => listeners.delete(res));
     return;
@@ -848,7 +1081,7 @@ const server = http.createServer(async (req, res) => {
   const file = path.startsWith(PUBLIC + sep) && existsSync(path) && statSync(path).isFile() ? path : null;
   if (!file) {
     res.writeHead(404);
-    return res.end("Introuvable");
+    return res.end("Not found");
   }
   res.writeHead(200, { "Content-Type": `${TYPES[extname(file)] ?? "application/octet-stream"}; charset=utf-8`, "Cache-Control": "no-cache" });
   res.end(readFileSync(file));
@@ -863,12 +1096,19 @@ process.on("SIGINT", quit);
 process.on("SIGTERM", quit);
 process.on("SIGHUP", quit);
 
-server.listen(PORT, "localhost", () => {
+// After a restart the old server may still hold the port for a moment.
+let tries = 0;
+server.on("error", (error) => {
+  if (error.code === "EADDRINUSE" && process.env.EDITOR_RESTART && tries++ < 40) return void setTimeout(() => server.listen(PORT, "localhost"), 250);
+  throw error;
+});
+server.listen(PORT, "localhost");
+server.once("listening", () => {
   console.log(`HyperFrames Editor Light : http://localhost:${PORT}`);
   try {
     const { lastFilm } = JSON.parse(readFileSync(CONFIG, "utf8"));
     if (lastFilm) openFilm(lastFilm);
   } catch (error) {
-    if (existsSync(CONFIG)) console.error(`Dernier projet non ouvert : ${error.message}`);
+    if (existsSync(CONFIG)) console.error(`Last project not opened: ${error.message}`);
   }
 });

@@ -1,7 +1,21 @@
 // Every commit bumps VERSION, here and in package.json, and adds an entry at the top of CHANGELOG.
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
 
 export const CHANGELOG = [
+  {
+    version: "0.4.0",
+    date: "2026-12-17",
+    changes: [
+      "Interface in English",
+      "New export panel: range, quality, advanced format, frame rate and CRF, link to the last export",
+      "New shot: click an empty spot of a picture track, a grey zone and a popover with prompt, media, pasted screenshots and links",
+      "Tasks inbox replaces the chat: one Claude conversation per request, grouped Running, Needs you, Done; pause, resume, stop",
+      "Right-click menu on clips (Edit shot, Delete) and on empty space (New shot here)",
+      "Shots stretch past their material on both sides; the missing part shows in orange, with Trim back or Fill with Claude",
+      "Transitions on cuts: Dip, Flash, Wipe, Iris and Bars applied at once by the editor, Custom made by Claude; a badge on the cut opens them",
+      "The field says what a request is about; a New version button restarts the server when its code changed",
+    ],
+  },
   {
     version: "0.3.0",
     date: "2026-12-14",

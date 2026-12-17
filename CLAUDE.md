@@ -188,16 +188,18 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
 - Notes go to `RETOURS.md` in the film's folder, in the `hf-review` format. Delete a line once done.
   In the editor they wait in a list above the chat (`N` adds one), and one button sends them all to Claude.
 - `lib/claude.js` runs the person's own `claude` command on the film's folder, one process per message,
-  resumed by session id. The chat is kept in `<film>/.hyperframes/editor-light/chat.json`.
+  resumed by session id. Each request is a task with its own session, shown as a card in the left panel
+  (Needs you, Running, Done); one runs at a time, the others wait. Kept in `<film>/.hyperframes/editor-light/chat.json`.
 - Any edit made while Claude works stops it first (`takeHand`), then applies. One undo step covers all
   the text files a turn changed; files added to `assets/` stay.
 - Opening a shot (double-click) keeps the whole film loaded and limits playback, scrubbing and the
   timeline to that shot (`range()` in `public/app.js`). Notes and Claude then target that shot.
 - Each opened shot has a tab above the timeline, next to "Film", as in After Effects.
-- The "Réglages" panel (right of the picture, on an opened shot) shows the variables the shot's file declares in
+- The interface is in English (the user asked for it). The "Settings" panel (right of the picture, on an opened shot) shows the variables the shot's file declares in
   `data-composition-variables` on its `<html>` tag (`lib/settings.js`). Moving a control changes nothing
-  until "Appliquer", which writes every `default` in the file at once, as one undo step, and reloads the film. Claude creates the settings (RULES in `lib/claude.js`).
-- Export (top right) opens a panel: start, end and size. The part to export is set by two cursors under the
+  until "Apply", which writes every `default` in the file at once, as one undo step, and reloads the film. Claude creates the settings (RULES in `lib/claude.js`).
+- Export (top right) opens a panel, after the HyperFrames app's: start, end, size, and under "Advanced" format
+  (MP4, WebM, MOV), frame rate and CRF, then the folder. The choices are kept in the browser. The part to export is set by two cursors under the
   ruler (`work` in `public/app.js`), as After Effects' work area, kept per film in the browser. Sizes: 720p, 1080p or 4K. HyperFrames has no 720p,
   so `startExport` renders at the film's size and reduces it with ffmpeg. Files go to `renders/`.
   The panel stays open during the export. Several browsers draw frames at once, so `countShots` reads the frames on the disk

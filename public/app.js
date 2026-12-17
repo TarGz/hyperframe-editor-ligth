@@ -11,6 +11,7 @@ let selected = new Set();
 let time = 0;
 let playing = false;
 let zoom = 0; // 0: the whole film fits, 1: MAX_ZOOM
+let ghost = null; // the new shot "+" placed: { at, sent }
 let chat = { status: "idle", messages: [] }; // status: idle, working, or paused when the person took over
 let sceneLength = {}; // composition id -> length of its animation, read from the preview
 
@@ -62,7 +63,7 @@ function inOrder(work) {
 
 const edit = (op) =>
   inOrder(async () => {
-    if (chat.status === "working") say("Claude s'arrête…");
+    if (chat.status === "working") say("Stopping Claude…");
     const next = await ask("/api/edit", op);
     if (next.created.length) selected = new Set(next.created);
     take(next);
@@ -72,7 +73,7 @@ const edit = (op) =>
 const travel = (way) =>
   inOrder(async () => {
     take(await ask(`/api/${way}`, {}));
-    say(way === "undo" ? "Annulé" : "Rétabli");
+    say(way === "undo" ? "Undone" : "Redone");
   });
 
 /** Takes a new state from the server and brings the preview along. */
@@ -106,7 +107,7 @@ function take(next, { reload = false } = {}) {
   time = clamp(time, 0, film.duration);
   drawAll();
   if (!next.previewReady) {
-    message(next.previewError ? `Preview impossible : ${next.previewError}` : "Démarrage de la preview…");
+    message(next.previewError ? `Preview failed: ${next.previewError}` : "Starting the preview…");
   } else if (reload || !sameFilm || !player || !patchPreview(before, film)) loadPreview();
 }
 
@@ -134,7 +135,7 @@ const loadPlayerScript = () =>
     script.onload = done;
     script.onerror = () => {
       playerScript = null;
-      fail(new Error("Le lecteur HyperFrames ne s'est pas chargé."));
+      fail(new Error("The HyperFrames player did not load."));
     };
     document.head.append(script);
   }));
@@ -142,7 +143,7 @@ const loadPlayerScript = () =>
 /** Loads the film under the current picture and swaps when it is ready, so the screen never goes black. */
 async function loadPreview() {
   const mine = ++revision;
-  message(player ? "Mise à jour…" : "Chargement du film…");
+  message(player ? "Updating…" : "Loading the film…");
   try {
     await loadPlayerScript();
   } catch (error) {
@@ -173,7 +174,7 @@ async function loadPreview() {
       drawTimeline();
     }, 150);
   });
-  next.addEventListener("error", (e) => coming === next && message(`Preview : ${e.detail?.message ?? "erreur"}`));
+  next.addEventListener("error", (e) => coming === next && message(`Preview: ${e.detail?.message ?? "error"}`));
   next.addEventListener("play", () => player === next && setPlaying(true));
   next.addEventListener("pause", () => player === next && setPlaying(false));
   next.addEventListener("ended", () => player === next && loopBack());
@@ -255,7 +256,7 @@ function patchPreview(before, after) {
 
 let aim = null; // what the next message is about: { el, key, selector, tag, text, html, src, label }
 
-const KINDS = { img: "Image", video: "Vidéo", svg: "Dessin", canvas: "Rendu 3D ou canvas" };
+const KINDS = { img: "Image", video: "Video", svg: "Drawing", canvas: "3D or canvas" };
 const textOf = (el) => (el.innerText ?? el.textContent ?? "").replace(/\s+/g, " ").trim();
 
 /** The element of the film under the pointer, and the clip it belongs to. */
@@ -426,7 +427,7 @@ $("frame").onclick = (e) => {
       text,
       html: el.cloneNode(false).outerHTML.slice(0, 400),
       src: el.currentSrc || el.getAttribute("src") || null,
-      label: KINDS[tag] ?? (short ? `« ${short} »` : "Bloc"),
+      label: KINDS[tag] ?? (short ? `“${short}”` : "Block"),
     };
     newShot = null;
     if (noteTime !== null) closeNote();
@@ -706,7 +707,7 @@ function drawTimeline() {
       const hidden = row.clips.every((c) => c.hidden);
       const eye = make("button", `eye${hidden ? " off" : ""}`);
       eye.innerHTML = icon("eye");
-      eye.title = "Couper ou remettre le son de la piste";
+      eye.title = "Mute or unmute the track";
       eye.onclick = () => edit({ type: "hide", keys: row.clips.map((c) => c.key), hidden: !hidden });
       name.append(eye);
       lane.dataset.track = row.track;
@@ -729,7 +730,47 @@ function drawTimeline() {
     body.append(line);
   }
   $("rows").replaceChildren(body);
+  drawTransitions();
   drawTime();
+}
+
+/** A transition asked on a cut stays marked there: a badge across the cut, which opens it again. */
+function drawTransitions() {
+  for (const old of document.querySelectorAll(".tr-badge")) old.remove();
+  if (!film) return;
+  const k = scale();
+  const shotById = (id) => film.clips.find((c) => c.id === id);
+  const laneOf = (clip) => document.querySelector(`.bar[data-key="${CSS.escape(clip.key)}"]`)?.closest(".lane");
+  const badge = (a, b, at, lane, known, busy, failed, title) => {
+    const el = make("button", `tr-badge${busy ? " busy" : ""}${failed ? " failed" : ""}`);
+    el.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6l8 6-8 6zM20 6l-8 6 8 6z" /></svg>';
+    el.title = title;
+    el.style.left = `${at * k}px`;
+    el.onpointerdown = (e) => (e.stopPropagation(), e.preventDefault());
+    el.onclick = (e) => {
+      e.stopPropagation();
+      openTransition({ a, b, at, lane }, known, el);
+    };
+    lane.append(el);
+  };
+  // The editor's own, read from index.html: centred on their cut.
+  for (const t of film.transitions ?? []) {
+    const [a, b] = (t.between ?? "").split(" ").map(shotById);
+    const lane = b && laneOf(b);
+    if (!a || !lane) continue;
+    const params = Object.fromEntries((t.params ?? "").split(";").map((x) => x.split("=")).filter((x) => x.length === 2));
+    badge(a, b, t.start + t.duration / 2, lane, { editor: true, id: t.id, kind: t.transition, params }, false, false, `${a.id} → ${b.id} · ${t.transition} · ${params.duration ?? ""} s`);
+  }
+  // The ones asked of Claude.
+  for (const x of chat?.transitions ?? []) {
+    const a = film.clips.find((c) => c.key === x.a);
+    const b = film.clips.find((c) => c.key === x.b);
+    const lane = b && laneOf(b);
+    if (!a || !lane) continue;
+    const task = chat.tasks?.find((t) => t.id === x.task);
+    const busy = ["running", "held", "queued"].includes(task?.status);
+    badge(a, b, b.start - (b.missingHead ?? 0), lane, { ...x, kind: "custom" }, busy, task?.status === "failed", `${a.id} → ${b.id} · made by Claude${busy ? " · in progress" : ""}`);
+  }
 }
 
 function drawBar(clip, k) {
@@ -745,12 +786,26 @@ function drawBar(clip, k) {
   if (width >= 44) {
     const chip = make("button", "chip");
     chip.innerHTML = icon(clip.kind, "kind") + icon("eye", "see");
-    chip.title = clip.kind === "audio" ? "Couper ou remettre ce son" : "Masquer ou afficher le plan";
+    chip.title = clip.kind === "audio" ? "Mute or unmute this sound" : "Hide or show the shot";
     chip.onpointerdown = (e) => e.stopPropagation();
     chip.onclick = () => edit({ type: "hide", keys: [clip.key], hidden: !clip.hidden });
     bar.append(chip);
   }
   if (width >= 64) bar.append(make("span", "label-text", clip.id));
+  const left = clip.start - (clip.missingHead ?? 0);
+  for (const part of missingOf(clip)) {
+    const miss = make("i", `miss ${part.edge}`);
+    miss.style.left = `${(part.from - left) * k}px`;
+    miss.style.width = `${(part.to - part.from) * k}px`;
+    miss.title = `Missing material · ${(part.to - part.from).toFixed(2)} s`;
+    miss.onpointerdown = (e) => {
+      if (gripOf(e, bar) || e.button !== 0) return; // the edge still trims
+      e.stopPropagation();
+      e.preventDefault();
+      showMiss(clip, part, miss);
+    };
+    bar.append(miss);
+  }
   bar.onpointerdown = (e) => grab(e, clip.key);
   bar.onpointermove = (e) =>
     !drag && (bar.style.cursor = !clip.locked && !e.target.closest(".chip") && gripOf(e, bar) ? "ew-resize" : "default");
@@ -758,8 +813,22 @@ function drawBar(clip, k) {
 }
 
 function place(bar, clip, k) {
-  bar.style.left = `${clip.start * k}px`;
-  bar.style.width = `${clip.duration * k}px`;
+  const head = clip.missingHead ?? 0;
+  bar.style.left = `${(clip.start - head) * k}px`;
+  bar.style.width = `${(clip.duration + head + (clip.missingTail ?? 0)) * k}px`;
+  for (const miss of bar.querySelectorAll(".miss")) miss.hidden = !!drag; // redrawn after the drag
+}
+
+/** The parts of a shot with no material: marked on its ends, as the editor stretched it, or past a scene's animation. */
+function missingOf(clip) {
+  const parts = [];
+  if (clip.missingHead > 0) parts.push({ edge: "start", from: clip.start - clip.missingHead, to: clip.start, marked: true });
+  if (clip.missingTail > 0) parts.push({ edge: "end", from: endOf(clip), to: endOf(clip) + clip.missingTail, marked: true });
+  else if (clip.kind === "scene") {
+    const material = sourceRange(clip)?.end;
+    if (material && endOf(clip) - material > 1 / film.fps) parts.push({ edge: "end", from: material, to: endOf(clip), marked: false });
+  }
+  return parts;
 }
 
 function drawRuler(k) {
@@ -785,6 +854,7 @@ function drawRuler(k) {
   out.append(mark);
   $("ruler").replaceChildren(out);
   drawWork();
+  drawGhost();
 }
 
 function drawTime() {
@@ -839,7 +909,7 @@ function drawTabs() {
     out.append(label);
     if (close) {
       const cross = make("button", "close", "✕");
-      cross.title = `Fermer ${name}`;
+      cross.title = `Close ${name}`;
       cross.onclick = close;
       out.append(cross);
     }
@@ -889,13 +959,13 @@ function drawSettings() {
   if (shown === settingsDrawn) return;
   settingsDrawn = shown;
   if (!list.length) {
-    const askClaude = make("button", "", "Demander des réglages à Claude");
+    const askClaude = make("button", "", "Ask Claude for settings");
     askClaude.onclick = () => {
       if (noteTime !== null) closeNote();
-      $("chat-text").value = "Ajoute des réglages à ce plan pour ";
+      $("chat-text").value = "Add settings to this shot to control ";
       $("chat-text").focus();
     };
-    return $("settings-list").replaceChildren(make("p", "", "Ce plan n'a pas encore de réglages."), askClaude);
+    return $("settings-list").replaceChildren(make("p", "", "This shot has no settings yet."), askClaude);
   }
   const groups = new Map();
   for (const s of list) groups.set(s.group ?? "", [...(groups.get(s.group ?? "") ?? []), s]);
@@ -998,7 +1068,7 @@ function grab(e, key) {
   const wasSelected = selected.has(key);
   const adding = e.shiftKey || e.metaKey;
   pick(key, e);
-  if (clip.locked) return say(`${clip.id} a un timing calculé : il ne se modifie pas ici.`, true);
+  if (clip.locked) return say(`${clip.id} has a computed timing: it cannot be changed here.`, true);
   if (adding && !selected.has(key)) return;
   const moving = grip ? [clip] : film.clips.filter((c) => selected.has(c.key));
   const still = film.clips.filter((c) => !moving.includes(c));
@@ -1030,16 +1100,22 @@ function dragTo(e) {
   const { clip, grip, moving, points } = drag;
   const moved = dx / k;
   if (grip) {
-    const from = grip === "start" ? clip.start : endOf(clip);
+    // The edges go past the material: what has none is marked missing, not refused. They stop at the neighbours.
+    const head = clip.start - (clip.missingHead ?? 0);
+    const tail = endOf(clip) + (clip.missingTail ?? 0);
+    const from = grip === "start" ? head : tail;
     let to = snap(from + moved, points, k) ?? toFrame(from + moved);
     const frame = 1 / film.fps;
-    if (grip === "start") to = clamp(to, Math.max(0, clip.start - clip.offset / clip.rate), endOf(clip) - frame);
-    else {
-      const last = clip.sourceLength === null ? Infinity : clip.start + (clip.sourceLength - clip.offset) / clip.rate;
-      to = clamp(to, clip.start + frame, Math.max(last, clip.start + frame));
+    const lane = film.clips.filter((c) => c !== clip && c.track === clip.track && (c.kind === "audio") === (clip.kind === "audio"));
+    if (grip === "start") {
+      const before = Math.max(0, ...lane.map((c) => endOf(c) + (c.missingTail ?? 0)).filter((t) => t <= head + 1e-6));
+      to = clamp(to, before, endOf(clip) - frame);
+    } else {
+      const after = Math.min(Infinity, ...lane.map((c) => c.start - (c.missingHead ?? 0)).filter((t) => t >= tail - 1e-6));
+      to = clamp(to, clip.start + frame, after);
     }
     drag.result = { type: "trim", key: clip.key, edge: grip, to };
-    const shown = grip === "start" ? { start: to, duration: endOf(clip) - to } : { start: clip.start, duration: to - clip.start };
+    const shown = grip === "start" ? { start: to, duration: tail - to } : { start: head, duration: to - head };
     preview([[clip, shown]], k);
     say(`${clip.id} · ${shown.duration.toFixed(2)} s`);
   } else {
@@ -1058,7 +1134,7 @@ function dragTo(e) {
 function preview(list, k) {
   for (const [clip, shown] of list) {
     const bar = document.querySelector(`.bar[data-key="${CSS.escape(clip.key)}"]`);
-    if (bar) place(bar, shown, k);
+    if (bar) place(bar, drag?.grip ? shown : { ...clip, ...shown }, k); // a trim shows the edge itself; a move keeps the missing parts
   }
 }
 
@@ -1107,7 +1183,7 @@ addEventListener("dragover", (e) => {
   const spot = landing(e);
   e.dataTransfer.dropEffect = spot ? "copy" : "none";
   showLanding(spot?.at ?? null);
-  say(spot ? `Ajouter à ${timecode(spot.at)}` : "Dépose le fichier sur la timeline.");
+  say(spot ? `Add at ${timecode(spot.at)}` : "Drop the file on the timeline.");
 });
 addEventListener("dragleave", (e) => {
   if (e.relatedTarget) return;
@@ -1127,7 +1203,7 @@ const addFiles = (files, { at, track }) =>
   inOrder(async () => {
     const added = [];
     for (const file of files) {
-      say(`Ajout de ${file.name}…`);
+      say(`Adding ${file.name}…`);
       const where = new URLSearchParams({ name: file.name, at, ...(track !== null && { track }) });
       const res = await fetch(`/api/add?${where}`, { method: "POST", body: file });
       const next = await res.json();
@@ -1239,21 +1315,21 @@ function saveNote() {
 
 /** Hands all the notes to Claude at once. It deletes each one from the list when it is done. */
 $("notes-send").onclick = () => {
-  if (!notes.length || chat.status === "working") return;
+  if (!notes.length) return;
   if (playing) togglePlay();
-  const text = notes.length > 1 ? `Traite mes ${notes.length} retours.` : "Traite mon retour.";
+  const text = notes.length > 1 ? `Handle my ${notes.length} notes.` : "Handle my note.";
   chatDo("chat", { text, time, key: clipAt(time)?.key ?? null });
 };
 
 function drawNotes() {
   $("pending").hidden = !notes.length;
-  $("pending-title").textContent = `${notes.length} retour${notes.length > 1 ? "s" : ""} en attente`;
-  $("notes-send").textContent = notes.length > 1 ? `Envoyer les ${notes.length} retours` : "Envoyer le retour";
+  $("pending-title").textContent = `${notes.length} note${notes.length > 1 ? "s" : ""} waiting`;
+  $("notes-send").textContent = notes.length > 1 ? `Send the ${notes.length} notes` : "Send the note";
   $("notes").replaceChildren(
     ...notes.map((note, index) => {
       const li = make("li");
       const remove = make("button", "", "✕");
-      remove.title = "Supprimer ce retour";
+      remove.title = "Delete this note";
       remove.onclick = (e) => {
         e.stopPropagation();
         inOrder(async () => {
@@ -1278,46 +1354,223 @@ function where() {
   return { opened, time, key: aim?.key ?? clipAt(time)?.key ?? null, selected: [...selected], target };
 }
 
+/** The field below says plainly what a message will be about: a thing clicked in the picture, the shots
+ *  selected, or the moment the playhead is on. */
 function drawWhere() {
   const names = film.clips.filter((c) => selected.has(c.key)).map((c) => c.id.toUpperCase());
-  const shot = names.length > 3 ? `${names.length} plans` : names.join(", ") || clipAt(time)?.id.toUpperCase() || "Film";
   const owner = aim && film.clips.find((c) => c.key === aim.key);
   if (aim && !owner) aim = null;
-  const about = aim ? `${aim.label} · ${owner.id.toUpperCase()}` : shot;
+  const under = clipAt(time)?.id.toUpperCase();
   const noting = noteTime !== null;
-  $("chat-where").textContent = noting
-    ? `Retour · ${clipAt(noteTime)?.id.toUpperCase() ?? "Film"} · ${timecode(noteTime)}`
-    : newShot === null
-      ? `${about} · ${timecode(time)}`
-      : `Nouveau plan à ${timecode(newShot)}`;
-  $("chat-text").placeholder = noting
-    ? "Écris ton retour, il attendra dans la liste"
-    : newShot === null
-      ? "Dis à Claude ce qu'il faut changer"
-      : "Décris le nouveau plan";
-  const stoppable = !noting && chat.status === "working";
-  $("chat-send").textContent = noting ? "Ajouter le retour" : stoppable ? "■ Stop" : "Envoyer";
-  $("chat-send").classList.toggle("stop", stoppable);
+  let where;
+  let ask;
+  if (noting) {
+    where = `Note · ${clipAt(noteTime)?.id.toUpperCase() ?? "Film"} · ${timecode(noteTime)}`;
+    ask = "Write your note, it will wait in the list";
+  } else if (aim) {
+    where = `Selected: ${aim.label} in ${owner.id.toUpperCase()}`;
+    ask = `Ask to change ${aim.label} in ${owner.id.toUpperCase()}…`;
+  } else if (names.length) {
+    const shots = names.length > 3 ? `${names.length} shots` : names.join(", ");
+    where = `Selected: ${shots}`;
+    ask = `Ask to change ${shots}…`;
+  } else {
+    where = `At ${timecode(time)}${under ? ` · on ${under}` : ""}`;
+    ask = `Ask for a change at ${timecode(time)}…`;
+  }
+  $("chat-where").textContent = where;
+  $("chat-text").placeholder = ask;
+  $("chat-send").classList.toggle("note", noting);
+  $("chat-send").innerHTML = noting ? "Add note" : ICON_SEND;
+}
+const ICON_SEND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>';
+
+// ---- tasks: one card per request, like an inbox ----
+
+const TASK_ICONS = {
+  done: '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>',
+  failed: '<svg viewBox="0 0 24 24"><path d="M12 7v6m0 4h.01" /></svg>',
+  stopped: '<svg viewBox="0 0 24 24"><path d="M9 6v12M15 6v12" /></svg>',
+  queued: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="M12 8v4l2.5 2" /></svg>',
+  close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg>',
+  fold: '<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg>',
+};
+const GROUPS = [
+  ["running", "Running", (t) => ["running", "queued"].includes(t.status)],
+  ["needs", "Needs you", (t) => ["needs", "stopped", "held"].includes(t.status)],
+  ["done", "Done", (t) => ["done", "failed"].includes(t.status)],
+];
+const openTasks = new Set();
+const foldedGroups = new Set(JSON.parse(localStorage.getItem("folded-groups") ?? "[]"));
+let lastStatus = new Map();
+
+const runningTask = () => chat.tasks?.find((t) => t.status === "running");
+const stepOf = (task) => (task?.messages.at(-1)?.role === "step" ? task.messages.at(-1).text : "");
+const lastSaid = (task) => task.messages.filter((m) => m.role === "claude" && m.text.trim()).at(-1)?.text.trim() ?? "";
+function ago(at) {
+  const s = Math.max(0, (Date.now() - at) / 1000);
+  return s < 60 ? "now" : s < 3600 ? `${Math.floor(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 86400)} d`;
 }
 
+function drawTask(task) {
+  const open = openTasks.has(task.id);
+  const past = task.status === "done" || task.status === "failed";
+  const li = make("li", `task st-${task.status}${open ? " open" : ""}${past && !open ? " line" : ""}`); // history: one line until opened
+  li.dataset.id = task.id;
+  const head = make("div", "task-head");
+  const iconBox = make("span", "task-icon");
+  if (task.status === "running") iconBox.append(make("i", "spin"));
+  else if (task.status === "needs") iconBox.append(make("i"));
+  else iconBox.innerHTML = TASK_ICONS[task.status === "held" ? "stopped" : task.status] ?? "";
+  const main = make("div", "task-main");
+  const title = make("b", "", task.about);
+  const when = make("small");
+  if (task.status === "running") when.className = "elapsed";
+  else if (task.status === "held") when.textContent = "paused";
+  else when.textContent = task.status === "queued" ? "waiting" : ago(task.ended ?? task.at);
+  title.append(when);
+  const asked = task.messages.find((m) => m.role === "user")?.text ?? "";
+  main.append(title, make("span", "task-req", asked));
+  const said = lastSaid(task);
+  const sub =
+    task.status === "running" ? stepOf(task) || "Starting…"
+    : task.status === "held" ? `Paused${stepOf(task) ? ` · ${stepOf(task)}` : ""}`
+    : task.status === "queued" ? "Waits for the task before it"
+    : task.status === "needs" ? said.split("\n").at(-1)
+    : task.status === "failed" ? task.messages.filter((m) => m.role === "error").at(-1)?.text ?? "Failed"
+    : task.status === "stopped" ? "Stopped · Resume it, or delete it"
+    : open ? "" : said.split("\n")[0];
+  if (sub) main.append(make("span", "task-sub", sub));
+  const tools = make("div", "task-tools");
+  const del = make("button", "del");
+  del.title = task.status === "running" ? "Stop and delete" : "Delete";
+  del.innerHTML = TASK_ICONS.close;
+  del.onclick = (e) => (e.stopPropagation(), chatDo("task-delete", { id: task.id }));
+  const fold = make("button", "fold");
+  fold.title = open ? "Fold" : "Open";
+  fold.innerHTML = TASK_ICONS.fold;
+  tools.append(del, fold);
+  head.append(iconBox, main, tools);
+  head.onclick = () => {
+    open ? openTasks.delete(task.id) : openTasks.add(task.id);
+    const clip = film?.clips.find((c) => c.key === task.key);
+    if (clip && !open) (selected = new Set([clip.key])), drawTimeline();
+    drawChat();
+  };
+  li.append(head);
+  if (!open) return li;
+
+  const body = make("div", "task-body");
+  let steps = [];
+  const flush = () => {
+    if (!steps.length) return;
+    const d = make("details");
+    d.append(make("summary", "", `${steps.length} step${steps.length > 1 ? "s" : ""}`), ...steps.map((t) => make("div", "", t)));
+    body.append(d);
+    steps = [];
+  };
+  task.messages.forEach((m, n) => {
+    if (n === 0 && m.role === "user") return; // already the card's title line
+    if (m.role === "step") return steps.push(m.text);
+    flush();
+    if (m.text.trim()) body.append(make("p", m.role, m.text.trim()));
+  });
+  if (task.status !== "running") flush();
+  else steps = [];
+  const actions = make("div", "task-actions");
+  if (task.status === "running" || task.status === "held") {
+    const held = task.status === "held";
+    const hold = make("button", held ? "go" : "", held ? "Resume" : "Pause");
+    hold.onclick = () => chatDo(held ? "task-resume" : "task-pause");
+    const stop = make("button", "stop", "Stop");
+    stop.onclick = () => chatDo("chat-stop");
+    actions.append(hold, stop);
+  } else if (task.status !== "queued") {
+    if (task.status === "stopped") {
+      const resume = make("button", "go", "Resume");
+      resume.onclick = () => chatDo("chat-resume", { ...where(), task: task.id });
+      actions.append(resume);
+    }
+    const reply = make("input");
+    reply.placeholder = task.status === "needs" ? "Answer Claude…" : "Ask a follow-up…";
+    reply.dataset.reply = task.id;
+    reply.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key !== "Enter" || e.isComposing || !reply.value.trim()) return;
+      const text = reply.value;
+      reply.value = "";
+      replies.delete(task.id);
+      inOrder(async () => {
+        chat = (await ask("/api/chat", { ...where(), key: task.key, text, task: task.id })).chat;
+        drawChat();
+      });
+    };
+    reply.oninput = () => replies.set(task.id, reply.value);
+    actions.prepend(reply);
+  }
+  if (actions.children.length) body.append(actions);
+  li.append(body);
+  return li;
+}
+const replies = new Map(); // what was typed in each card, kept across redraws
+
 function drawChat() {
-  const log = $("chat-log");
-  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-  log.replaceChildren(...chat.messages.filter((m) => m.text).map((m) => make("li", m.role, m.text)));
-  if (atEnd || chat.status === "working") log.scrollTop = log.scrollHeight;
+  const tasks = chat.tasks ?? [];
+  drawTransitions();
+  // A task that now waits for the person opens by itself; one that starts stays folded until clicked.
+  for (const t of tasks) if (lastStatus.get(t.id) !== t.status && ["needs", "stopped"].includes(t.status)) openTasks.add(t.id);
+  for (const t of tasks) if (lastStatus.get(t.id) === "running" && t.status === "done") openTasks.delete(t.id);
+  lastStatus = new Map(tasks.map((t) => [t.id, t.status]));
+
+  const focused = document.activeElement?.dataset?.reply;
+  const caret = focused && document.activeElement.selectionStart;
+  const list = $("tasks");
+  const keep = list.scrollTop;
+  const groups = GROUPS.map(([id, label, test]) => {
+    const mine = tasks.filter(test).sort((a, b) =>
+      id === "running" ? (a.status === "running" ? -1 : b.status === "running" ? 1 : a.at - b.at) : (b.ended ?? b.at) - (a.ended ?? a.at),
+    );
+    if (!mine.length) return null;
+    const box = make("section", `group ${id}${foldedGroups.has(id) ? " folded" : ""}`);
+    const head = make("button");
+    head.innerHTML = TASK_ICONS.fold;
+    head.append(label, make("span", "", String(mine.length)));
+    head.onclick = () => {
+      foldedGroups.has(id) ? foldedGroups.delete(id) : foldedGroups.add(id);
+      localStorage.setItem("folded-groups", JSON.stringify([...foldedGroups]));
+      drawChat();
+    };
+    const ol = make("ol");
+    ol.append(...mine.map(drawTask));
+    box.append(head, ol);
+    return box;
+  }).filter(Boolean);
+  list.replaceChildren(
+    ...(groups.length ? groups : [make("p", "empty", "No task yet. Click an empty spot of the timeline to create a shot, or ask below.")]),
+  );
+  list.scrollTop = keep;
+  for (const input of list.querySelectorAll("[data-reply]")) input.value = replies.get(input.dataset.reply) ?? "";
+  if (focused) {
+    const input = list.querySelector(`[data-reply="${focused}"]`);
+    input?.focus();
+    input?.setSelectionRange(caret, caret);
+  }
+  const waiting = tasks.filter((t) => t.status === "needs" || t.status === "stopped").length;
+  $("tasks-count").textContent = waiting ? `${waiting} need${waiting > 1 ? "" : "s"} you` : "";
 
   const working = chat.status === "working";
-  const step = chat.messages.at(-1)?.role === "step" ? ` · ${chat.messages.at(-1).text}` : "";
+  const step = stepOf(runningTask());
   document.body.classList.toggle("claude", working);
+  const held = chat.status === "held";
   $("hand").hidden = chat.status === "idle";
-  $("hand-text").textContent = working ? `Claude utilise l'éditeur${step}` : "Tu as la main";
-  $("hand-button").textContent = working ? "Reprendre la main" : "Rendre la main à Claude";
+  $("hand-text").textContent = working ? `Claude is using the editor${step ? ` · ${step}` : ""}` : held ? "Claude is paused" : "You are in control";
+  $("hand-button").textContent = working ? "Take control" : held ? "Resume" : "Hand back to Claude";
   $("hand-leave").hidden = working;
   $("hand-time").hidden = !working;
   drawElapsed();
-  $("notes-send").disabled = working;
   if (film) drawWhere();
-  $("new-shot").disabled = working;
+  if (ghost?.asked && !["running", "held", "queued"].includes(tasks.find((t) => t.id === ghost.task)?.status)) ghost = null; // the real shot is on the timeline
+  drawGhost();
 }
 
 /** Claude cannot say how much is left, so the editor shows that it is alive and for how long. */
@@ -1334,33 +1587,626 @@ const chatDo = (path, body = {}) =>
     drawChat();
   });
 
+/** What a message from the field below is about, as the card names it. */
+function aboutHere() {
+  const owner = aim && film.clips.find((c) => c.key === aim.key);
+  if (owner) return `${aim.label} · ${owner.id.toUpperCase()}`;
+  const names = film.clips.filter((c) => selected.has(c.key)).map((c) => c.id.toUpperCase());
+  if (names.length) return names.length > 3 ? `${names.length} shots` : names.join(", ");
+  return `${clipAt(time)?.id.toUpperCase() ?? "Film"} · ${timecode(time)}`;
+}
+
 function sendChat() {
   const text = $("chat-text").value;
-  if (!film || !text.trim() || chat.status === "working") return;
+  if (!film || !text.trim()) return;
   if (playing) togglePlay();
   inOrder(async () => {
-    chat = (await ask("/api/chat", { ...where(), text, newShot })).chat;
+    chat = (await ask("/api/chat", { ...where(), text, about: aboutHere() })).chat;
     $("chat-text").value = "";
-    newShot = null;
+    aim = null;
     drawWhere();
     drawChat();
   });
 }
 
 const submit = () => (noteTime === null ? sendChat() : saveNote());
-$("chat-send").onclick = () => (noteTime === null && chat.status === "working" ? chatDo("chat-stop") : submit());
-$("chat-new").onclick = () => film && chatDo("chat-new");
-$("hand-button").onclick = () => (chat.status === "working" ? chatDo("chat-stop") : chatDo("chat-resume", where()));
+$("chat-send").onclick = submit;
+$("hand-button").onclick = () =>
+  chat.status === "working" ? chatDo("chat-stop") : chat.status === "held" ? chatDo("task-resume") : chatDo("chat-resume", where());
 $("hand-leave").onclick = () => chatDo("chat-leave");
-$("new-shot").onclick = () => {
+// A right-click on the timeline (or "+", at the playhead) puts a grey zone there. Its edges set its length.
+// A click on it opens a popover pointing at it: the prompt, media dropped or browsed, links. "Create shot"
+// copies the media into the film and hands it all to Claude; the zone shows Claude's progress until the shot exists.
+const GHOST_SECONDS = 3;
+
+function drawGhost() {
+  const el = $("new-ghost");
+  el.hidden = !ghost || !film;
+  $("shot-pop").hidden = el.hidden || !ghost.open || ghost.sent;
+  if (el.hidden) return;
+  const k = scale();
+  el.style.left = `${NAMES + ghost.at * k}px`;
+  el.style.top = `${ghost.top}px`;
+  el.style.height = `${ghost.height}px`;
+  el.style.width = `${Math.max(ghost.length * k, 70)}px`;
+  el.classList.toggle("sent", ghost.sent);
+  el.classList.toggle("open", ghost.open);
+  for (const edge of el.querySelectorAll(".ghost-edge")) edge.hidden = ghost.sent;
+  const mine = chat.tasks?.find((t) => t.id === ghost.task);
+  const step = stepOf(mine);
+  $("new-ghost-text").textContent = ghost.sent
+    ? ghost.uploading ? "Copying media…" : mine?.status === "queued" ? "Waiting for Claude…" : `Claude is creating this shot${step ? ` · ${step}` : ""}`
+    : ghost.text.trim() ? ghost.text.trim() : "New shot · click to describe";
+  $("new-ghost-time").hidden = !ghost.sent;
+  if (!$("shot-pop").hidden) placePop();
+}
+
+/** The popover sits above the zone, its arrow on the zone's middle. */
+function placePop() {
+  const pop = $("shot-pop");
+  const at = $("new-ghost").getBoundingClientRect();
+  const view = $("scroll").getBoundingClientRect();
+  const middle = Math.min(Math.max((Math.max(at.left, view.left) + Math.min(at.right, view.right)) / 2, view.left + 20), view.right - 20);
+  const left = Math.min(Math.max(middle - pop.offsetWidth / 2, 8), innerWidth - pop.offsetWidth - 8);
+  pop.style.left = `${left}px`;
+  pop.style.bottom = `${innerHeight - at.top + 12}px`;
+  $("shot-arrow").style.left = `${middle - left}px`;
+  $("shot-when").textContent = `${timecode(ghost.at)} · ${ghost.length.toFixed(1)} s`;
+  $("shot-create").disabled = !ghost.text.trim();
+}
+
+function drawShotMedia() {
+  $("shot-media").replaceChildren(
+    ...ghost.files.map((f, n) => {
+      const li = make("li");
+      if (f.file.type.startsWith("image/")) li.append(Object.assign(document.createElement("img"), { src: f.url, alt: "" }));
+      else if (f.file.type.startsWith("video/")) li.append(Object.assign(document.createElement("video"), { src: f.url, muted: true }));
+      else li.append(make("div", "kind", (f.file.name.split(".").at(-1) || "file").toUpperCase()));
+      li.append(make("span", "", f.file.name), removeButton(() => (URL.revokeObjectURL(f.url), ghost.files.splice(n, 1), drawShotMedia())));
+      return li;
+    }),
+  );
+  $("shot-links").replaceChildren(
+    ...ghost.links.map((link, n) => {
+      const li = make("li", "", link);
+      li.title = link;
+      li.append(removeButton(() => (ghost.links.splice(n, 1), drawShotMedia())));
+      return li;
+    }),
+  );
+  placePop();
+}
+
+function removeButton(then) {
+  const b = make("button", "remove");
+  b.type = "button";
+  b.title = "Remove";
+  b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>';
+  b.onclick = (e) => (e.preventDefault(), then());
+  return b;
+}
+
+function addShotFiles(files) {
+  for (const file of files) ghost.files.push({ file, url: URL.createObjectURL(file) });
+  drawShotMedia();
+}
+
+function addShotLink(text) {
+  const links = text.split(/\s+/).filter((t) => /^https?:\/\/\S+$/i.test(t));
+  if (!links.length) return false;
+  ghost.links.push(...links.filter((l) => !ghost.links.includes(l)));
+  drawShotMedia();
+  return true;
+}
+
+function openGhost(at, lane = pictureLanes()[0]) {
   if (!film) return;
   if (playing) togglePlay();
   if (noteTime !== null) closeNote();
-  newShot = time;
+  if (ghost && !ghost.sent) closeGhost();
+  const start = Math.min(Math.max(0, Math.round(at * film.fps) / film.fps), film.duration);
+  const { top, height } = laneBox(lane);
+  ghost = { at: start, length: GHOST_SECONDS, top, height, sent: false, open: false, text: "", files: [], links: [] };
   aim = null;
-  drawWhere();
-  $("chat-text").focus();
+  drawGhost();
+}
+
+function showPop() {
+  if (!ghost || ghost.sent) return;
+  ghost.open = true;
+  $("shot-text").value = ghost.text;
+  drawGhost();
+  drawShotMedia();
+  $("shot-text").focus();
+}
+
+function hidePop() {
+  if (!ghost) return;
+  if (!ghost.sent && !ghost.text.trim() && !ghost.files.length && !ghost.links.length) return closeGhost(); // nothing asked yet
+  ghost.open = false;
+  drawGhost();
+}
+
+function closeGhost() {
+  for (const f of ghost?.files ?? []) URL.revokeObjectURL(f.url);
+  ghost = null;
+  drawGhost();
+}
+
+function createShot() {
+  if (!ghost || ghost.sent || !ghost.text.trim()) return;
+  const shot = ghost;
+  shot.sent = true;
+  shot.uploading = shot.files.length > 0;
+  drawGhost();
+  inOrder(async () => {
+    try {
+      const media = [];
+      for (const { file } of shot.files) {
+        const res = await fetch(`/api/add?${new URLSearchParams({ name: file.name, keep: "1" })}`, { method: "POST", body: file });
+        const next = await res.json();
+        if (!res.ok) throw new Error(next.error);
+        media.push(next.src);
+      }
+      shot.uploading = false;
+      drawGhost();
+      const body = { opened, time: shot.at, key: null, selected: [], target: null, text: shot.text.trim(), newShot: shot.at, newLength: shot.length, media, links: shot.links };
+      const answer = await ask("/api/chat", { ...body, about: `New shot · ${timecode(shot.at)}` });
+      chat = answer.chat;
+      shot.task = answer.task;
+      shot.asked = true;
+    } catch (error) {
+      shot.sent = shot.uploading = false;
+      shot.open = true;
+      drawGhost();
+      throw error;
+    }
+    for (const f of shot.files) URL.revokeObjectURL(f.url);
+    drawChat();
+  });
+}
+
+$("new-shot").onclick = () => openGhost(time);
+$("new-ghost").addEventListener("pointerdown", (e) => e.stopPropagation());
+// The zone moves like a clip: along the time, and to another picture track. A click without moving opens it.
+$("new-ghost").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || e.target.closest(".ghost-edge") || !ghost || ghost.sent) return;
+  const el = $("new-ghost");
+  el.setPointerCapture(e.pointerId);
+  const from = { x: e.clientX, y: e.clientY, at: ghost.at };
+  let moved = false;
+  el.onpointermove = (m) => {
+    if (!moved && Math.hypot(m.clientX - from.x, m.clientY - from.y) < 4) return;
+    if (!moved) (moved = true), el.classList.add("moving"), hidePop();
+    ghost.at = Math.max(0, Math.round((from.at + (m.clientX - from.x) / scale()) * film.fps) / film.fps);
+    const lane = pictureLanes().find((l) => {
+      const r = l.getBoundingClientRect();
+      return m.clientY >= r.top && m.clientY < r.bottom;
+    });
+    if (lane) Object.assign(ghost, laneBox(lane));
+    drawGhost();
+  };
+  el.onpointerup = () => {
+    el.onpointermove = el.onpointerup = null;
+    el.classList.remove("moving");
+    if (moved) showPop();
+    else ghost.open ? hidePop() : showPop();
+  };
+});
+// A file dropped on the zone goes to the shot, not to the timeline.
+$("new-ghost").addEventListener("dragover", (e) => {
+  if (!hasFiles(e) || !ghost || ghost.sent) return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.dataTransfer.dropEffect = "copy";
+  $("new-ghost").classList.add("drop");
+  showLanding(null);
+});
+$("new-ghost").addEventListener("dragleave", () => $("new-ghost").classList.remove("drop"));
+$("new-ghost").addEventListener("drop", (e) => {
+  if (!hasFiles(e) || !ghost || ghost.sent) return;
+  e.preventDefault();
+  e.stopPropagation();
+  $("new-ghost").classList.remove("drop");
+  showPop();
+  addShotFiles([...e.dataTransfer.files]);
+});
+
+const pop = $("shot-pop");
+pop.addEventListener("keydown", (e) => {
+  e.stopPropagation();
+  if (e.key === "Escape") return hidePop();
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) return (e.preventDefault(), createShot());
+});
+pop.addEventListener("pointerdown", (e) => e.stopPropagation());
+pop.onsubmit = (e) => (e.preventDefault(), createShot());
+$("shot-text").oninput = () => {
+  ghost.text = $("shot-text").value;
+  $("new-ghost-text").textContent = ghost.text.trim() || "New shot · click to describe";
+  $("shot-create").disabled = !ghost.text.trim();
 };
+$("shot-text").addEventListener("paste", (e) => {
+  const text = e.clipboardData.getData("text");
+  if (/^\s*https?:\/\/\S+\s*$/i.test(text) && addShotLink(text)) e.preventDefault(); // a bare link becomes a link
+});
+// A pasted image (a screenshot) joins the media. A screenshot is named after the time it was pasted.
+pop.addEventListener("paste", (e) => {
+  const files = [...e.clipboardData.files];
+  if (!files.length || !ghost) return;
+  e.preventDefault();
+  const stamp = new Date().toTimeString().slice(0, 8).replaceAll(":", "-");
+  addShotFiles(
+    files.map((f, n) =>
+      /^image\.\w+$/.test(f.name) || !f.name
+        ? new File([f], `screenshot-${stamp}${files.length > 1 ? `-${n + 1}` : ""}.${f.type.split("/")[1] || "png"}`, { type: f.type })
+        : f,
+    ),
+  );
+});
+$("shot-link").onkeydown = (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (addShotLink($("shot-link").value)) $("shot-link").value = "";
+};
+$("shot-files").onchange = () => (addShotFiles([...$("shot-files").files]), ($("shot-files").value = ""));
+$("shot-close").onclick = hidePop;
+$("shot-delete").onclick = closeGhost;
+for (const type of ["dragenter", "dragover"])
+  $("shot-pop").addEventListener(type, (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+    $("shot-drop").classList.add("over");
+    showLanding(null);
+  });
+$("shot-pop").addEventListener("dragleave", (e) => {
+  if (!$("shot-pop").contains(e.relatedTarget)) $("shot-drop").classList.remove("over");
+});
+$("shot-pop").addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  $("shot-drop").classList.remove("over");
+  addShotFiles([...e.dataTransfer.files]);
+});
+addEventListener("pointerdown", (e) => {
+  if (ghost?.open && !e.target.closest("#shot-pop, #new-ghost")) hidePop();
+});
+addEventListener("resize", () => ghost?.open && placePop());
+$("scroll").addEventListener("scroll", () => ghost?.open && placePop());
+
+// The edges: drag to set where the shot starts and ends, to the frame.
+for (const edge of document.querySelectorAll(".ghost-edge"))
+  edge.addEventListener("pointerdown", (e) => {
+    if (!ghost || ghost.sent) return;
+    e.preventDefault();
+    edge.setPointerCapture(e.pointerId);
+    const from = { x: e.clientX, at: ghost.at, end: ghost.at + ghost.length };
+    const least = 0.5;
+    const frame = (t) => Math.round(t * film.fps) / film.fps;
+    edge.onpointermove = (m) => {
+      const dt = (m.clientX - from.x) / scale();
+      if (edge.dataset.edge === "start") {
+        ghost.at = frame(Math.min(Math.max(0, from.at + dt), from.end - least));
+        ghost.length = from.end - ghost.at;
+      } else ghost.length = Math.max(least, frame(from.end + dt) - ghost.at);
+      drawGhost();
+    };
+    edge.onpointerup = () => (edge.onpointermove = edge.onpointerup = null);
+  });
+
+// Lanes of picture tracks, and where one sits in the sheet.
+const pictureLanes = () => [...document.querySelectorAll("#rows .row:not(.sound) .lane")];
+function laneBox(lane) {
+  if (!lane) return { top: 62, height: 50 };
+  const r = lane.getBoundingClientRect();
+  return { top: r.top - $("sheet").getBoundingClientRect().top, height: r.height };
+}
+
+// On an empty spot of a picture track the pointer is a hand with a small "+" beside it: a click there
+// makes a new shot, as wide as the gap allows, and opens its popover.
+let hint = null; // { at, lane }
+function hideHint() {
+  hint?.lane.closest(".row")?.classList.remove("hint");
+  hint = null;
+  $("new-hint").hidden = true;
+}
+function showHint(lane, clientX) {
+  const at = Math.max(0, Math.round(((clientX - lane.getBoundingClientRect().left) / scale()) * film.fps) / film.fps);
+  if (hint?.lane !== lane) hint?.lane.closest(".row")?.classList.remove("hint");
+  lane.closest(".row").classList.add("hint"); // the whole track lights up
+  hint = { at, lane };
+  const { top, height } = laneBox(lane);
+  const el = $("new-hint");
+  Object.assign(el.style, { left: `${NAMES + at * scale()}px`, top: `${top + height / 2}px` });
+  el.hidden = false;
+}
+const emptyLane = (e) =>
+  film && e.target.classList?.contains("lane") && !e.target.closest(".row.sound") && !drag && !ghost?.sent ? e.target : null;
+$("rows").addEventListener("pointermove", (e) => {
+  const lane = !e.buttons && !ghost?.open && emptyLane(e);
+  lane ? showHint(lane, e.clientX) : hideHint();
+});
+$("rows").addEventListener("pointerleave", hideHint);
+$("scroll").addEventListener("scroll", hideHint);
+
+/** A new shot on that track at that time, as wide as the gap allows, with its popover open. */
+function newShotOn(lane, at) {
+  openGhost(at, lane);
+  if (!ghost) return;
+  const room = Math.min(...[...lane.querySelectorAll(".bar")].map((b) => b.offsetLeft / scale()).filter((t) => t > ghost.at + 1e-3), film.duration) - ghost.at;
+  if (room > 0.5 && room < GHOST_SECONDS) (ghost.length = room), drawGhost();
+  showPop();
+}
+// Read on the press, before the press redraws the tracks (it clears the selection), and acted on at the release.
+let pressed = null;
+$("rows").addEventListener(
+  "pointerdown",
+  (e) => {
+    const lane = e.button === 0 && emptyLane(e);
+    pressed = lane && { x: e.clientX, y: e.clientY, track: pictureLanes().indexOf(lane), at: (e.clientX - lane.getBoundingClientRect().left) / scale() };
+  },
+  { capture: true },
+);
+addEventListener("pointerup", (e) => {
+  const press = pressed;
+  pressed = null;
+  if (!press || Math.hypot(e.clientX - press.x, e.clientY - press.y) >= 4) return;
+  const lane = pictureLanes()[press.track];
+  if (!lane) return;
+  hideHint();
+  newShotOn(lane, press.at);
+});
+
+// ---- cuts: where two shots of a picture track touch ----
+// Each side of a seam trims its own shot. Near a seam, a bar marks it, with a "+" for a new transition.
+
+let seam = null; // { a, b, at, lane } — a ends where b starts
+function cutNear(lane, clientX) {
+  const k = scale();
+  const x = clientX - lane.getBoundingClientRect().left;
+  const keys = [...lane.querySelectorAll(".bar")].map((b) => b.dataset.key);
+  const shots = film.clips.filter((c) => keys.includes(c.key)).sort((p, q) => p.start - q.start);
+  for (let n = 1; n < shots.length; n++) {
+    const a = shots[n - 1];
+    const b = shots[n];
+    const end = endOf(a) + (a.missingTail ?? 0);
+    const start = b.start - (b.missingHead ?? 0);
+    const known =
+      chat?.transitions?.some((t) => t.a === a.key && t.b === b.key) || film.transitions?.some((t) => t.between === `${a.id} ${b.id}`);
+    if (!known && Math.abs(end - start) < 1.5 / film.fps && Math.abs(x - start * k) < 16) return { a, b, at: start, lane };
+  }
+  return null;
+}
+function showCut(found) {
+  seam = found;
+  const el = $("cut");
+  el.hidden = !found;
+  if (!found) return;
+  const { top, height } = laneBox(found.lane);
+  Object.assign(el.style, { left: `${NAMES + found.at * scale()}px`, top: `${top}px`, height: `${height}px` });
+}
+$("rows").addEventListener("pointermove", (e) => {
+  if (e.buttons || drag || $("tr-pop").hidden === false) return;
+  const lane = e.target.closest?.(".row:not(.sound) .lane");
+  showCut(lane && film ? cutNear(lane, e.clientX) : null);
+});
+$("rows").addEventListener("pointerleave", (e) => {
+  if (!e.relatedTarget?.closest?.("#cut")) showCut(null);
+});
+$("cut").addEventListener("pointerleave", (e) => {
+  if (!e.relatedTarget?.closest?.(".lane") && $("tr-pop").hidden) showCut(null);
+});
+$("cut-add").addEventListener("pointerdown", (e) => e.stopPropagation());
+$("cut-add").onclick = () => seam && openTransition(seam);
+
+let transition = null; // { a, b, at, kind }
+/** New transition from a cut's "+", or an existing one (known) from its badge: change it or remove it. */
+function openTransition(found, known = null, anchor = $("cut-add")) {
+  const kind = known?.kind ?? "dip";
+  transition = { ...found, kind, known, params: { ...TR_DEFAULTS, ...known?.params } };
+  for (const b of $("tr-kinds").children) b.classList.toggle("on", b.value === kind);
+  drawTrParams();
+  $("tr-text").value = "";
+  $("tr-title").textContent = known ? "Transition" : "New transition";
+  $("tr-go").textContent = known ? "Change it" : "Add transition";
+  $("tr-remove").hidden = !known;
+  $("tr-when").textContent = `${found.a.id} → ${found.b.id} · ${timecode(found.at)}`;
+  const pop = $("tr-pop");
+  pop.hidden = false;
+  const at = anchor.getBoundingClientRect();
+  const middle = (at.left + at.right) / 2;
+  const left = Math.min(Math.max(middle - pop.offsetWidth / 2, 8), innerWidth - pop.offsetWidth - 8);
+  pop.style.left = `${left}px`;
+  pop.style.bottom = `${innerHeight - at.top + 12}px`;
+  $("tr-arrow").style.left = `${middle - left}px`;
+  if (kind === "custom") $("tr-text").focus();
+}
+const closeTransition = () => {
+  transition = null;
+  $("tr-pop").hidden = true;
+  showCut(null);
+};
+for (const b of $("tr-kinds").children)
+  b.onclick = () => {
+    transition.kind = b.value;
+    for (const o of $("tr-kinds").children) o.classList.toggle("on", o === b);
+    drawTrParams();
+  };
+
+// The settings under the types: only those the chosen type has.
+const TR_DEFAULTS = { duration: "0.5", direction: "right", color: "#000000", ease: "smooth" }; // as lib/transitions.js
+function drawTrParams() {
+  const custom = transition.kind === "custom";
+  for (const row of $("tr-params").children) row.hidden = !!row.dataset.for && !row.dataset.for.split(" ").includes(transition.kind);
+  $("tr-params").hidden = custom;
+  $("tr-text").hidden = !custom;
+  $("tr-note").textContent = custom ? "Claude makes it · ⌘Enter" : "Instant · ⌘Enter";
+  for (const seg of $("tr-params").querySelectorAll(".seg"))
+    for (const b of seg.children) b.classList.toggle("on", b.value === transition.params[seg.dataset.param]);
+}
+for (const seg of $("tr-params").querySelectorAll(".seg"))
+  for (const b of seg.children)
+    b.onclick = (e) => {
+      e.preventDefault();
+      transition.params[seg.dataset.param] = b.value;
+      drawTrParams();
+    };
+$("tr-close").onclick = closeTransition;
+$("tr-pop").addEventListener("pointerdown", (e) => e.stopPropagation());
+$("tr-pop").addEventListener("keydown", (e) => {
+  e.stopPropagation();
+  if (e.key === "Escape") return closeTransition();
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) (e.preventDefault(), $("tr-pop").requestSubmit());
+});
+addEventListener("pointerdown", (e) => transition && !e.target.closest("#tr-pop, #cut") && closeTransition());
+$("scroll").addEventListener("scroll", () => (transition ? closeTransition() : showCut(null)));
+$("tr-pop").onsubmit = (e) => {
+  e.preventDefault();
+  const { a, b, at, kind, known, params } = transition;
+  const more = $("tr-text").value.trim();
+  if (kind !== "custom") {
+    // The editor's own: written at once, no Claude. Changing one asked of Claude replaces it with this.
+    closeTransition();
+    return inOrder(async () => {
+      take(await ask("/api/transition", { a: a.key, b: b.key, kind, params, id: known?.editor ? known.id : null }));
+      if (known && !known.editor) chat = (await ask("/api/transition-forget", { id: known.id })).chat;
+      say(`${kind[0].toUpperCase()}${kind.slice(1)} between ${a.id} and ${b.id}`);
+    });
+  }
+  if (!more) return $("tr-text").focus();
+  const text =
+    `Make a transition between shot #${a.id} and shot #${b.id}, at the cut ${timecode(at)} (${at.toFixed(3)} s): ${more}\n` +
+    `It may change the end of the first shot and the start of the second (a morph, a match cut…). Keep the cut where it is and both shots' timing.`;
+  closeTransition();
+  inOrder(async () => {
+    if (known?.editor) take(await ask("/api/transition-remove", { id: known.id }));
+    chat = (
+      await ask("/api/chat", {
+        opened, time: at, key: b.key, selected: [a.key, b.key], target: null, text,
+        about: `${a.id.toUpperCase()} → ${b.id.toUpperCase()} · custom`,
+        transition: { a: a.key, b: b.key, at, kind: "custom" },
+        task: known && !known.editor ? known.task : null,
+      })
+    ).chat;
+    drawChat();
+  });
+};
+$("tr-remove").onclick = () => {
+  const { a, b, at, known } = transition;
+  closeTransition();
+  inOrder(async () => {
+    if (known.editor) {
+      take(await ask("/api/transition-remove", { id: known.id }));
+      return say(`Transition removed between ${a.id} and ${b.id}`);
+    }
+    await ask("/api/chat", {
+      opened, time: at, key: b.key, selected: [a.key, b.key], target: null, task: known.task,
+      text: `Remove the transition you made between shot #${a.id} and shot #${b.id} at ${timecode(at)}: go back to a plain cut, keep both shots' timing, and undo any change made only for it.`,
+    });
+    chat = (await ask("/api/transition-forget", { id: known.id })).chat;
+    drawChat();
+  });
+};
+
+// ---- missing material: a click on the orange part ----
+
+let missing = null; // { clip, part, el }
+function showMiss(clip, part, el) {
+  missing = { clip, part, el };
+  const span = part.to - part.from;
+  const name = clip.id;
+  $("miss-text").textContent =
+    part.edge === "start"
+      ? `${span.toFixed(2)} s before ${name}'s material starts. Nothing plays there yet.`
+      : part.marked
+        ? `${span.toFixed(2)} s after ${name}'s material ends. Nothing plays there yet.`
+        : `${name}'s animation ends ${span.toFixed(2)} s before the shot does: its last frame holds.`;
+  const pop = $("miss-pop");
+  pop.hidden = false;
+  const at = el.getBoundingClientRect();
+  const middle = (at.left + at.right) / 2;
+  const left = Math.min(Math.max(middle - pop.offsetWidth / 2, 8), innerWidth - pop.offsetWidth - 8);
+  pop.style.left = `${left}px`;
+  pop.style.bottom = `${innerHeight - at.top + 12}px`;
+  $("miss-arrow").style.left = `${middle - left}px`;
+}
+const hideMiss = () => ((missing = null), ($("miss-pop").hidden = true));
+$("miss-pop").addEventListener("pointerdown", (e) => e.stopPropagation());
+addEventListener("pointerdown", (e) => !e.target.closest("#miss-pop, .miss") && missing && hideMiss());
+$("scroll").addEventListener("scroll", () => missing && hideMiss());
+$("miss-close").onclick = hideMiss;
+$("miss-trim").onclick = () => {
+  const { clip, part } = missing;
+  hideMiss();
+  edit(part.marked ? { type: "unmiss", key: clip.key, edge: part.edge } : { type: "trim", key: clip.key, edge: "end", to: part.from });
+};
+$("miss-fill").onclick = () => {
+  const { clip, part } = missing;
+  hideMiss();
+  const span = part.to - part.from;
+  const where = `${timecode(part.from)} to ${timecode(part.to)} (${span.toFixed(2)} s)`;
+  const attr = part.edge === "start" ? "data-hf-missing-head" : "data-hf-missing-tail";
+  const text =
+    part.edge === "start"
+      ? `Shot #${clip.id} was stretched ${span.toFixed(2)} s earlier than its material: ${where} is empty. Make the material for that time, in the shot's own look and motion, so that it leads into what already plays at ${timecode(part.to)} without changing it. Then set the shot's timing to start at ${part.from.toFixed(3)} s and remove the ${attr} attribute.`
+      : part.marked
+        ? `Shot #${clip.id} was stretched ${span.toFixed(2)} s past the end of its material: ${where} is empty. Make the material for that time, in the shot's own look and motion, continuing from its last moment. Then set the shot's timing to end at ${part.to.toFixed(3)} s and remove the ${attr} attribute.`
+        : `Shot #${clip.id} lasts until ${timecode(part.to)}, but its animation ends at ${timecode(part.from)}: ${where} only holds the last frame. Extend the animation so it fills the whole shot, in its own look and motion, without changing what plays before ${timecode(part.from)}.`;
+  inOrder(async () => {
+    chat = (await ask("/api/chat", { ...where_(clip), text, about: `${clip.id.toUpperCase()} · missing ${part.edge === "start" ? "start" : "end"}` })).chat;
+    drawChat();
+  });
+};
+const where_ = (clip) => ({ opened, time: clip.start, key: clip.key, selected: [clip.key], target: null });
+
+// Right-click on the tracks: one menu item, a new shot where the pointer is.
+$("scroll").addEventListener("contextmenu", (e) => {
+  if (!film || e.target.closest("#new-ghost")) return;
+  const x = e.clientX - $("sheet").getBoundingClientRect().left - NAMES;
+  if (x < 0) return;
+  e.preventDefault();
+  hideHint();
+  const bar = e.target.closest(".bar");
+  const clip = bar && film.clips.find((c) => c.key === bar.dataset.key);
+  const busy = ghost?.sent;
+  let items;
+  if (clip) {
+    if (!selected.has(clip.key)) (selected = new Set([clip.key])), drawTimeline();
+    const keys = [...selected];
+    items = [
+      clip.kind !== "audio" && !opened && ["Edit shot", () => openShot(clip.key), "Double-click"],
+      ["Delete", () => edit({ type: "delete", keys }), "⌫", "danger"],
+    ];
+  } else {
+    const lane = e.target.closest(".row:not(.sound) .lane") ?? undefined;
+    const at = x / scale();
+    items = [!busy && ["New shot here…", () => (lane ? newShotOn(lane, at) : openGhost(at))]];
+  }
+  items = items.filter(Boolean);
+  if (!items.length) return;
+  const menu = $("tl-menu");
+  menu.replaceChildren(
+    ...items.map(([label, act, key, kind]) => {
+      const b = make("button", kind ?? "", label);
+      b.setAttribute("role", "menuitem");
+      if (key) b.append(make("kbd", "", key));
+      b.onclick = () => ((menu.hidden = true), act());
+      return b;
+    }),
+  );
+  menu.hidden = false;
+  menu.style.left = `${Math.min(e.clientX, innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${Math.min(e.clientY, innerHeight - menu.offsetHeight - 8)}px`;
+});
+addEventListener("pointerdown", (e) => {
+  if (!e.target.closest("#tl-menu")) $("tl-menu").hidden = true;
+});
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape") $("tl-menu").hidden = true;
+});
 $("chat-text").onkeydown = (e) => {
   e.stopPropagation();
   if (e.key === "Escape" && noteTime !== null) return closeNote();
@@ -1397,7 +2243,7 @@ $("total").onblur = () => {
   $("total").value = shown;
   if (text.trim() === shown) return;
   const to = readDuration(text);
-  if (!to) return say("Durée non comprise. Écris 90, 1:30 ou 0:01:30:00.", true);
+  if (!to) return say("Duration not understood. Type 90, 1:30 or 0:01:30:00.", true);
   edit({ type: "duration", to: toFrame(to) });
 };
 
@@ -1454,7 +2300,7 @@ const sayHome = (text, bad = false) => {
 
 function openProject(dir) {
   if (app.open && dir === app.dir) return showFilm();
-  sayHome(dir ? "Ouverture…" : "Choisis un dossier dans la fenêtre du Finder.");
+  sayHome(dir ? "Opening…" : "Choose a folder in the Finder window.");
   inOrder(async () => {
     const next = await ask("/api/open", dir ? { dir } : {});
     sayHome("");
@@ -1475,13 +2321,13 @@ async function showProjects() {
   if (playing) togglePlay();
   $("home").hidden = false;
   const { projects } = await ask("/api/projects");
-  if (!projects.length) sayHome("Aucun projet pour l'instant. Ouvre un dossier HyperFrames.");
+  if (!projects.length) sayHome("No project yet. Open a HyperFrames folder.");
   $("projects").replaceChildren(
     ...projects.map((p) => {
       const li = make("li");
       const card = make("button", app.open && p.dir === app.dir ? "on" : "");
-      const when = p.at ? new Date(p.at).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" }) : "";
-      card.append(make("b", "", p.name), make("small", "", p.missing ? "Dossier introuvable" : when), make("small", "path", p.dir));
+      const when = p.at ? new Date(p.at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) : "";
+      card.append(make("b", "", p.name), make("small", "", p.missing ? "Folder not found" : when), make("small", "path", p.dir));
       card.disabled = p.missing;
       card.onclick = () => openProject(p.dir);
       li.append(card);
@@ -1552,17 +2398,23 @@ function workTo(e) {
   else setWork(from, clamp(at, from + frame, film.duration));
   fillExport();
   const now = workArea();
-  say(`À exporter : ${timecode(now.from)} → ${timecode(now.to)}`);
+  say(`To export: ${timecode(now.from)} → ${timecode(now.to)}`);
 }
 
 $("work-on").ondblclick = () => {
   if (!film) return;
   setWork(0, film.duration);
   fillExport();
-  say("À exporter : tout le film");
+  say("To export: the whole film");
 };
 
 let exportOpen = false;
+// The choices of the panel, kept in the browser for the next export.
+let choices = { size: 1080, format: "mp4", rate: "", crf: "", folder: "renders", folders: [] };
+try {
+  choices = { ...choices, ...JSON.parse(localStorage.getItem("export-choices")) };
+} catch {}
+const keepChoices = () => localStorage.setItem("export-choices", JSON.stringify(choices));
 
 function openExport() {
   if (playing) togglePlay();
@@ -1581,38 +2433,107 @@ const spell = (seconds) => {
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min${s % 60 ? ` ${pad(s % 60)} s` : ""}`;
 };
 
+const titleOf = (size, format) => `${{ 720: "720p", 1080: "1080p", 2160: "4K" }[size]} ${format.toUpperCase()}`;
+
 function fillExport() {
   const { from, to } = workArea();
   $("export-from").value = timecode(from);
   $("export-to").value = timecode(to);
+  for (const name of ["size", "format"])
+    for (const b of $(`export-${name}`).children) b.classList.toggle("on", b.value === String(choices[name]));
+  $("export-rate").value = choices.rate;
+  $("export-crf").value = choices.crf;
+  const folders = [
+    new Option("Project renders folder", "renders"),
+    new Option("Downloads", "downloads"),
+    ...choices.folders.map((dir) => new Option(dir.split("/").filter(Boolean).at(-1) ?? dir, dir)),
+    new Option("Choose a folder…", "choose"),
+  ];
+  for (const o of folders) if (o.value.startsWith("/")) o.title = o.value;
+  $("export-folder").replaceChildren(...folders);
+  $("export-folder").value = choices.folder;
+  if ($("export-folder").selectedIndex < 0) $("export-folder").value = choices.folder = "renders";
   drawExportInfo();
 }
 
 /** What the panel asks for, or null when the two times make no sense. */
 function wantedExport() {
-  const size = Number($("export-size").value);
   const [start, end] = [readDuration($("export-from").value), readDuration($("export-to").value)];
   if (start === null || end === null) return null;
   const from = toFrame(start);
   const to = toFrame(end) >= film.duration - 0.5 / film.fps ? film.duration : toFrame(end);
   if (to <= from) return null;
-  return { from, to, size, label: from === 0 && to === film.duration ? "film" : "extrait" };
+  const crf = choices.format === "mov" || choices.crf === "" ? null : Number(choices.crf);
+  return {
+    from,
+    to,
+    size: choices.size,
+    format: choices.format,
+    rate: choices.rate || null,
+    crf,
+    folder: choices.folder,
+    label: from === 0 && to === film.duration ? "film" : "extrait",
+  };
 }
 
 function drawExportInfo() {
+  const mov = choices.format === "mov";
+  $("export-crf").disabled = mov;
+  $("export-crf-help").textContent = mov
+    ? "MOV is ProRes 4444: it has no CRF."
+    : "0 to 51. Lower keeps more detail in a bigger file. Blank lets Quality decide; 12 keeps film grain.";
   const wanted = wantedExport();
-  $("export-go").disabled = !wanted;
-  $("export-info").classList.toggle("bad", !wanted);
-  if (!wanted) return void ($("export-info").textContent = "La fin doit être après le début, par exemple 0:00:12:00.");
+  const crfBad = !mov && choices.crf !== "" && !(Number.isInteger(Number(choices.crf)) && choices.crf >= 0 && choices.crf <= 51);
+  $("export-go-label").textContent = `Export ${titleOf(choices.size, choices.format)}`;
+  $("export-go").disabled = !wanted || crfBad || !!app.exporting;
+  $("export-info").classList.toggle("bad", !wanted || crfBad);
+  if (!wanted) return void ($("export-info").textContent = "The end must come after the start, for example 0:00:12:00.");
+  if (crfBad) return void ($("export-info").textContent = "CRF goes from 0 to 51.");
   const k = wanted.size / Math.min(film.width, film.height);
   const side = (n) => 2 * Math.round((n * k) / 2);
+  const rate = wanted.rate ? (wanted.rate.includes("/") ? wanted.rate.split("/").reduce((a, b) => a / b) : Number(wanted.rate)) : film.fps;
   const pace = Number(localStorage.getItem(`export-pace:${wanted.size}`)); // seconds per frame, from the last export
-  const guess = pace ? `. Environ ${spell(pace * (wanted.to - wanted.from) * film.fps)} d'export` : "";
-  $("export-info").textContent = `Durée ${timecode(wanted.to - wanted.from)} · ${side(film.width)} × ${side(film.height)}${guess}`;
+  const guess = pace ? `. About ${spell(pace * (wanted.to - wanted.from) * rate)} to export` : "";
+  $("export-info").textContent = `Duration ${timecode(wanted.to - wanted.from)} · ${side(film.width)} × ${side(film.height)}${guess}`;
 }
 
+for (const name of ["size", "format"])
+  $(`export-${name}`).onclick = (e) => {
+    const button = e.target.closest("button");
+    if (!button) return;
+    choices[name] = name === "size" ? Number(button.value) : button.value;
+    keepChoices();
+    fillExport();
+  };
+$("export-rate").onchange = () => {
+  choices.rate = $("export-rate").value;
+  keepChoices();
+  drawExportInfo();
+};
+$("export-crf").oninput = () => {
+  choices.crf = $("export-crf").value.trim();
+  keepChoices();
+  drawExportInfo();
+};
+$("export-folder").onchange = () => {
+  const value = $("export-folder").value;
+  if (value !== "choose") {
+    choices.folder = value;
+    keepChoices();
+    return;
+  }
+  $("export-folder").value = choices.folder;
+  inOrder(async () => {
+    const { dir } = await ask("/api/choose-folder", {});
+    if (!dir) return;
+    choices.folders = [dir, ...choices.folders.filter((d) => d !== dir)].slice(0, 5);
+    choices.folder = dir;
+    keepChoices();
+    fillExport();
+  });
+};
+
 $("export").onclick = () => (exportOpen ? closeExport() : openExport());
-$("export-size").onchange = drawExportInfo;
 for (const id of ["export-from", "export-to"]) {
   $(id).onfocus = () => $(id).select();
   $(id).oninput = () => {
@@ -1625,62 +2546,73 @@ $("export-panel").onkeydown = (e) => {
   e.stopPropagation();
   if (e.key === "Escape") closeExport();
 };
-$("export-panel").onsubmit = (e) => {
+$("export-form").onsubmit = (e) => {
   e.preventDefault();
   const wanted = wantedExport();
-  if (!wanted) return;
+  if (!wanted || $("export-go").disabled) return;
   $("export-go").disabled = true;
   inOrder(async () => {
     try {
       app.exporting = (await ask("/api/export", wanted)).exporting;
       app.exported = null;
     } finally {
-      drawExportInfo();
       drawExport();
     }
   });
 };
-// The panel stays while it exports and once it is done. Only the empty form closes on a click elsewhere.
+
+// The panel stays while it exports and once it is done. Without either, a click elsewhere closes it.
 addEventListener("pointerdown", (e) => {
   if (exportOpen && !app.exporting && !app.exported && !e.target.closest("#export-panel, #export, #work")) closeExport();
 });
 
 $("export-stop").onclick = () => {
+  if (!app.exporting) {
+    app.exported = null; // the result is put away
+    return drawExport();
+  }
   $("export-stop").disabled = true;
   ask("/api/export-stop", {}).catch((error) => say(error.message, true));
 };
-$("export-again").onclick = () => {
-  app.exported = null;
-  fillExport();
-  drawExport();
-};
 const reveal = (what) => inOrder(() => ask("/api/reveal", { what }));
 $("export-reveal").onclick = () => reveal("export");
+$("export-open").onclick = $("export-file").onclick = () => reveal("file");
+$("export-close").onclick = closeExport;
 $("film-path").onclick = () => reveal("project");
 
 function drawExport() {
   const now = app.exporting;
   const last = !now && app.exported;
   $("export").disabled = !app.open;
-  $("export").textContent = now ? `Export ${now.percent} %` : "Exporter";
-  $("export-panel").hidden = !exportOpen || !!now || !!last;
-  $("export-status").hidden = !exportOpen || !(now || last);
+  $("export-label").textContent = now ? `Export ${now.percent} %` : "Export";
+  $("export-panel").hidden = !exportOpen;
+  $("export-job").hidden = !(now || last);
+  if (film && exportOpen) drawExportInfo();
   if (!now && !last) return;
 
-  $("export-status").classList.toggle("bad", !!last && !last.ok);
-  $("export-stage").textContent = now ? now.stage : last.ok ? last.message : `Export raté : ${last.message}`;
-  $("export-percent").textContent = now ? `${now.percent} %` : "";
+  const job = now ?? last;
+  const file = last?.path?.split("/").at(-1) ?? "";
+  $("export-job").classList.toggle("bad", !!last && !last.ok);
+  $("export-badge").textContent = (job.title ?? "MP4").split(" ").at(-1);
+  $("export-title").hidden = !!file;
+  $("export-title").textContent = job.title ?? "Export";
+  $("export-file").hidden = !file;
+  $("export-file").textContent = file;
+  const weight = last?.bytes ? ` · ${(last.bytes / 1e6).toLocaleString("en-GB", { maximumFractionDigits: 1 })} MB` : "";
+  $("export-stage").textContent = now
+    ? `${now.stage} · ${now.percent} %`
+    : last.ok
+      ? `${job.title ?? ""} · done in ${spell(last.seconds)}${weight}`
+      : `Failed: ${last.message}`;
+  $("export-stop").title = now ? "Cancel the export" : "Close";
   $("export-bar").hidden = !now;
   $("export-bar").value = now?.percent ?? 0;
-  const spent = now ? (Date.now() - now.startedAt) / 1000 : last.seconds;
-  $("export-time").textContent = now
-    ? `${now.left === null ? "Calcul du temps restant…" : `Reste environ ${spell(now.left)}`} · ${spell(spent)} écoulées`
-    : `En ${spell(spent)}`;
+  $("export-time").hidden = !now;
+  if (now)
+    $("export-time").textContent = `${now.left === null ? "Estimating time left…" : `About ${spell(now.left)} left`} · ${spell((Date.now() - now.startedAt) / 1000)} elapsed`;
   drawExportShots(now);
-  $("export-path").textContent = last?.path ?? "";
-  $("export-path").hidden = $("export-reveal").hidden = !last?.path;
-  $("export-again").hidden = !!now;
-  $("export-stop").hidden = !now;
+  $("export-where").textContent = last?.path ? last.path.split("/").slice(0, -1).join("/") : "";
+  $("export-where").hidden = $("export-actions").hidden = !last?.path;
 }
 
 /** One line per shot. Without news of each shot, the lines only give the names. */
@@ -1729,21 +2661,38 @@ function drawAll() {
 const refresh = (options) => inOrder(async () => take(await ask("/api/state"), options));
 
 const events = new EventSource("/events");
-events.onopen = () => refresh();
-events.onerror = () => say("Le serveur ne répond plus.", true);
+let restarting = false;
+events.onopen = () => (restarting ? location.reload() : refresh());
+$("stale").onclick = () =>
+  inOrder(async () => {
+    $("stale").disabled = true;
+    $("stale").querySelector("span").textContent = "Restarting…";
+    try {
+      await ask("/api/restart", {});
+      restarting = true;
+    } catch (error) {
+      $("stale").disabled = false;
+      $("stale").querySelector("span").textContent = "New version";
+      throw error;
+    }
+  });
+events.onerror = () => say("The server is not answering.", true);
 events.onmessage = ({ data }) => {
   const news = JSON.parse(data);
-  if (news.type === "chat") {
+  if (news.type === "stale") $("stale").hidden = false;
+  else if (news.type === "chat") {
     chat = news.chat;
     drawChat();
   } else if (news.type === "chat-text") {
-    if (chat.messages.at(-1)?.role !== "claude") chat.messages.push({ role: "claude", text: "" });
-    chat.messages.at(-1).text += news.text;
+    const task = chat.tasks?.find((t) => t.id === news.id);
+    if (!task) return;
+    if (task.messages.at(-1)?.role !== "claude") task.messages.push({ role: "claude", text: "" });
+    task.messages.at(-1).text += news.text;
     drawChat();
   } else if (news.type === "preview-ready") refresh({ reload: true });
   else if (news.type === "preview-failed") message(`Preview impossible : ${news.message}`);
   else if (news.type === "film-changed") {
-    say("Film modifié, mise à jour…");
+    say("Film changed, updating…");
     refresh({ reload: true }).then(() => say(""));
   } else if (news.type === "notes-changed")
     inOrder(async () => {
@@ -1759,9 +2708,8 @@ events.onmessage = ({ data }) => {
     app.exporting = null;
     app.exported = exported; // null: cancelled, the form comes back
     $("export-stop").disabled = false;
+    if (!exported) say("Export cancelled");
     if (!exported) {
-      fillExport();
-      say("Export annulé");
     } else if (exported.ok) localStorage.setItem(`export-pace:${exported.size}`, exported.seconds / exported.frames);
     if (exported) exportOpen = true; // closed or not, the result shows
     drawExport();

@@ -1,6 +1,6 @@
 {
   "name": "hyperframe-editor-ligth",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Éditeur léger pour HyperFrames : regarder, couper, déplacer les plans et laisser des retours",
   "private": true,
   "type": "module",
