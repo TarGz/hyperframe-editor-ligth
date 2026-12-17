@@ -1,7 +1,16 @@
 // Every commit bumps VERSION, here and in package.json, and adds an entry at the top of CHANGELOG.
-export const VERSION = "0.4.0";
+export const VERSION = "0.5.0";
 
 export const CHANGELOG = [
+  {
+    version: "0.5.0",
+    date: "2026-12-17",
+    changes: [
+      "Install by pasting the repository URL to Claude and saying install: INSTALL.md guides it",
+      "start.command: a Desktop launcher that starts the editor and opens the page",
+      "README",
+    ],
+  },
   {
     version: "0.4.0",
     date: "2026-12-17",
