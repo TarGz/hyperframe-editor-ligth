@@ -819,15 +819,13 @@ function place(bar, clip, k) {
   for (const miss of bar.querySelectorAll(".miss")) miss.hidden = !!drag; // redrawn after the drag
 }
 
-/** The parts of a shot with no material: marked on its ends, as the editor stretched it, or past a scene's animation. */
+/** The parts of a shot with no material: those the editor marked when the shot was stretched past it. */
 function missingOf(clip) {
   const parts = [];
   if (clip.missingHead > 0) parts.push({ edge: "start", from: clip.start - clip.missingHead, to: clip.start, marked: true });
+  // Only what the editor stretched is missing. A scene whose animation ends early still shows its last frame,
+  // and often more (videos, CSS), so it is not marked.
   if (clip.missingTail > 0) parts.push({ edge: "end", from: endOf(clip), to: endOf(clip) + clip.missingTail, marked: true });
-  else if (clip.kind === "scene") {
-    const material = sourceRange(clip)?.end;
-    if (material && endOf(clip) - material > 1 / film.fps) parts.push({ edge: "end", from: material, to: endOf(clip), marked: false });
-  }
   return parts;
 }
 

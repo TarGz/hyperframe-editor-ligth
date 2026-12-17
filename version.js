@@ -1,7 +1,12 @@
 // Every commit bumps VERSION, here and in package.json, and adds an entry at the top of CHANGELOG.
-export const VERSION = "0.5.0";
+export const VERSION = "0.5.1";
 
 export const CHANGELOG = [
+  {
+    version: "0.5.1",
+    date: "2026-12-17",
+    changes: ["Fix: a scene whose animation ends before the shot is no longer marked as missing material"],
+  },
   {
     version: "0.5.0",
     date: "2026-12-17",
