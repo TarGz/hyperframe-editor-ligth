@@ -185,21 +185,21 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
   keeping its content in place, and does not shift volume envelopes when it splits.
 - The preview is `hyperframes play`, at the version pinned by the opened project, passed through
   `server.js` so the page shares its origin and can retime clips live.
-- Notes go to `RETOURS.md` in the film's folder, in the `hf-review` format. Delete a line once done.
-  In the editor they wait in a list above the chat (`N` adds one), and one button sends them all to Claude.
+- No timed notes in the editor (removed at the user's request): the Agent does that job. Claude still reads a film's
+  `RETOURS.md` when asked ("mes retours").
 - `lib/claude.js` runs the person's own `claude` command on the film's folder, one process per message,
   resumed by session id. Each request is a task with its own session, shown as a card in the left panel
   (Needs you, Running, Done); one runs at a time, the others wait. Kept in `<film>/.hyperframes/editor-light/chat.json`.
 - Any edit made while Claude works stops it first (`takeHand`), then applies. One undo step covers all
   the text files a turn changed; files added to `assets/` stay.
 - Opening a shot (double-click) keeps the whole film loaded and limits playback, scrubbing and the
-  timeline to that shot (`range()` in `public/app.js`). Notes and Claude then target that shot.
+  timeline to that shot (`range()` in `public/app.js`). Claude then targets that shot.
 - Each opened shot has a tab above the timeline, next to "Film", as in After Effects.
 - The interface is in English (the user asked for it). The "Settings" panel (right of the picture, on an opened shot) shows the variables the shot's file declares in
   `data-composition-variables` on its `<html>` tag (`lib/settings.js`). Moving a control changes nothing
   until "Apply", which writes every `default` in the file at once, as one undo step, and reloads the film. Claude creates the settings (RULES in `lib/claude.js`).
-- Export (top right) opens a panel, after the HyperFrames app's: start, end, size, and under "Advanced" format
-  (MP4, WebM, MOV), frame rate and CRF, then the folder. The choices are kept in the browser. The part to export is set by two cursors under the
+- Export (top right) opens a docked panel, after the HyperFrames app's: start, end, size, and under "Advanced" format
+  (MP4, WebM, MOV), frame rate and Compression (Best, High, Light: a CRF per format, `COMPRESSION` in `public/app.js`), then the folder. The choices are kept in the browser. The part to export is set by two cursors under the
   ruler (`work` in `public/app.js`), as After Effects' work area, kept per film in the browser. Sizes: 720p, 1080p or 4K. HyperFrames has no 720p,
   so `startExport` renders at the film's size and reduces it with ffmpeg. Files go to `renders/`.
   The panel stays open during the export. Several browsers draw frames at once, so `countShots` reads the frames on the disk
@@ -208,4 +208,20 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
   `lib/film.js`). It is written in px in the clip's own style. What is inside a scene file is not movable this way.
 - Clicking in the picture aims at one element of the preview (`aim` in `public/app.js`). Its path, text and
   tag go to Claude with the message.
+- "New video" (projects page and project menu) opens a pop-in over the current screen; closing it changes nothing. It makes an empty HyperFrames project in a folder chosen in the Finder (`newVideo` in `server.js`),
+  copies the dropped folder or files into its `assets/` keeping their sub-folders, then gives the prompt to Claude as a NEW FILM.
+  Its `package.json` pins `NEW_HYPERFRAMES`. Media are always copied, never linked, so the folder stays portable.
+- GSAP is shipped in `vendor/gsap.min.js` (3.15.0) and copied into each new video as `assets/gsap.min.js`; Claude loads it from
+  there, never from a CDN (RULES in `lib/claude.js`).
+- "Media" (icon bar, left) raises a drawer from the bottom over the picture, leaving the
+  timeline visible. It lists every file of `assets/` (`/api/media`, served by `/media/…`) as large thumbnails by folder, with tabs
+  by kind (All, Video, Images, Sound, Other), greys the unused ones, and a picture, video or sound is dragged from it onto the
+  timeline (`/api/place`). Files dropped on it go to `assets/ajouts/`. Esc closes it.
+- Navigation: the header holds the project menu (film name ▾: New video, Open a folder, Show in Finder, 5 recent projects,
+  All projects) and "Export". Export opens a panel docked on the right of the picture, above the timeline (a column
+  of `#top`), which pushes the picture aside; the folder button beside "Folder" opens the chosen export folder, and the panel ends with the
+  3 last exports from renders/ and that folder (`/api/exports`).
+  The project menu uses `openMenu` in `public/app.js` (`#nav-menu`).
+- A bar of icons left of the panel (`#rail`): Agent (the panel beside it) and Media (the drawer). Agent's badge counts the
+  tasks that need the person, in yellow. Media has no badge: its count is in the drawer's tabs.
 - Dev port is **2871**. Test on `~/Documents/HyperFrames-test/Nissan-FY26-copie`, never on the OneDrive original.

@@ -3,7 +3,7 @@
 
 import { execFile, execFileSync, spawn } from "node:child_process";
 import {
-  copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch,
+  copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch,
   writeFileSync,
 } from "node:fs";
 import http from "node:http";
@@ -12,7 +12,6 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { runTurn } from "./lib/claude.js";
 import { editFilm, publicFilm, readFilm } from "./lib/film.js";
-import { NOTES_FILE, placeNote, readNotes, writeNotes } from "./lib/notes.js";
 import { readSettings, writeSetting } from "./lib/settings.js";
 import { DEFAULTS as TR_DEFAULTS, KINDS as TR_KINDS, transitionFile, writeParams } from "./lib/transitions.js";
 
@@ -20,6 +19,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC = join(HERE, "public");
 const CONFIG = join(HERE, ".local.json");
 const DEFAULT_HYPERFRAMES = "0.10.15";
+const NEW_HYPERFRAMES = "0.10.46"; // pinned in each new video's package.json
+const GSAP = join(HERE, "vendor", "gsap.min.js"); // copied into each new video, so it plays offline
 
 const flag = process.argv.slice(2).join(" ").match(/--port[= ](\d+)/);
 const PORT = Number(flag?.[1] ?? process.env.PORT ?? 2871);
@@ -148,12 +149,10 @@ function startPreview(target) {
 function watchFilm(target) {
   const seen = new Map();
   let timer = null;
-  let notes = false;
   let picture = false;
   return watch(target.dir, { recursive: true }, (_event, name) => {
     if (!name) return;
-    const isNotes = name === NOTES_FILE;
-    if (!isNotes && name !== "index.html" && !/^(compositions|assets)\//.test(name)) return;
+    if (name !== "index.html" && !/^(compositions|assets)\//.test(name)) return;
     if (name === ADDED || target.added.has(name)) return; // put there by the editor itself
     // Cloud folders raise events on files nobody changed.
     let modified = 0;
@@ -164,8 +163,7 @@ function watchFilm(target) {
     }
     if (modified <= (seen.get(name) ?? target.openedAt)) return;
     seen.set(name, modified);
-    if (isNotes) notes = true;
-    else if (name !== "index.html") picture = true;
+    if (name !== "index.html") picture = true;
     else {
       try {
         if (readFileSync(indexOf(target.dir), "utf8") !== target.written) picture = true;
@@ -178,8 +176,7 @@ function watchFilm(target) {
       if (film !== target) return;
       if (picture && turn) target.missed = true; // while Claude works, one reload at the end is enough
       else if (picture) tell("film-changed");
-      if (notes && (turn || !picture)) tell("notes-changed");
-      notes = picture = false;
+      picture = false;
     }, 250);
   });
 }
@@ -245,7 +242,6 @@ function state() {
     dir: film.dir,
     film: publicFilm(read),
     settings: settingsOf(read.clips),
-    notes: readNotes(film.dir),
     previewReady: !!film.playPort,
     previewError: film.playError ?? null,
     exporting: progress,
@@ -347,7 +343,6 @@ function travel(from, to, side) {
   const [left, right] = side === "undo" ? ["after", "before"] : ["before", "after"];
   const files = step.filter((f) => {
     if (readText(film.dir, f.name) === f[left]) return true;
-    if (f.name === NOTES_FILE) return false; // notes written since then are worth more than the undo
     throw new Error(`${f.name} was changed elsewhere since: cannot undo.`);
   });
   for (const f of files) {
@@ -362,7 +357,7 @@ function travel(from, to, side) {
 
 // ---- Claude ----
 
-let turn = null; // { run, over, taken, noted }: Claude at work on the film
+let turn = null; // { run, over, taken }: Claude at work on the film
 
 const ownFolder = (dir) => join(dir, ".hyperframes", "editor-light");
 const chatFile = (dir) => join(ownFolder(dir), "chat.json");
@@ -425,7 +420,7 @@ const readText = (dir, name) => {
 function photograph(dir) {
   const folder = join(dir, "compositions");
   const scenes = existsSync(folder) ? readdirSync(folder, { recursive: true }).map(String) : [];
-  const names = ["index.html", NOTES_FILE, ...scenes.filter((f) => /\.(html|css|js|json)$/i.test(f)).map((f) => `compositions/${f}`)];
+  const names = ["index.html", ...scenes.filter((f) => /\.(html|css|js|json)$/i.test(f)).map((f) => `compositions/${f}`)];
   return new Map(names.map((name) => [name, readText(dir, name)]));
 }
 
@@ -435,9 +430,17 @@ function differences(before, after) {
     .filter((f) => f.before !== f.after);
 }
 
-function contextOf({ time = 0, key = null, selected = [], newShot = null, newLength = null, media = [], links = [], opened = null, target = null }) {
+/** Where the playhead points: the clip, its file, and the time inside that file. */
+function placeOf(clip, time) {
+  if (!clip) return "index.html";
+  const local = clip.offset + (time - clip.start) * clip.rate;
+  return `${clip.id} (${clip.src ?? "index.html"} @ ${local.toFixed(2)} s)`;
+}
+
+function contextOf({ time = 0, key = null, selected = [], newShot = null, newLength = null, media = [], links = [], opened = null, target = null, newFilm = false }) {
   const { clips } = readFilm(readIndex(), sourceDuration);
-  const lines = [`Playhead: ${time.toFixed(2)} s, on ${placeNote(clips.find((c) => c.key === key), time)}`];
+  const lines = [`Playhead: ${time.toFixed(2)} s, on ${placeOf(clips.find((c) => c.key === key), time)}`];
+  if (newFilm) lines.push("NEW FILM: the person just made this film with the editor's \"New video\" button. index.html is empty: build the whole film from the request.");
   const inside = clips.find((c) => c.key === opened);
   if (inside && newShot === null)
     lines.push(`The person opened the shot #${inside.id} (${inside.src ?? "index.html"}) on its own: the request is about this shot only.`);
@@ -456,7 +459,10 @@ function contextOf({ time = 0, key = null, selected = [], newShot = null, newLen
     lines.push(`Selected: ${chosen.map((c) => `#${c.id} (${c.src ?? "index.html"}, ${c.start} s to ${(c.start + c.duration).toFixed(2)} s)`).join(", ")}`);
   if (newShot !== null)
     lines.push(`The person asked for a NEW shot: create it and mount it at ${newShot.toFixed(3)} s${newLength ? `, lasting ${newLength.toFixed(3)} s` : ""}.`);
-  if (media.length) lines.push(`Media the person gave for it, already in the film: ${media.join(", ")}. Use them.`);
+  if (media.length) {
+    const shown = media.slice(0, 150).join(", ") + (media.length > 150 ? `, and ${media.length - 150} more in assets/` : "");
+    lines.push(`Media the person gave for it, already in the film: ${shown}. Use them.`);
+  }
   if (links.length) lines.push(`Links the person gave for it: ${links.join(" ")}. Read them; download what the shot needs into assets/.`);
   if (film.chat.changes.length)
     lines.push(`The person edited the film since your last turn (${film.chat.changes.slice(-20).join("; ")}). Read index.html again before you change it.`);
@@ -492,7 +498,7 @@ function startTurn(task, prompt) {
   };
   const launch = (sessionId) => runTurn({ dir: target.dir, env: ENV, prompt, sessionId, on });
 
-  const mine = { task, run: launch(task.session), taken: false, dropped: false, noted: false };
+  const mine = { task, run: launch(task.session), taken: false, dropped: false };
   turn = mine;
   mine.over = (async () => {
     const { lost } = await mine.run.over;
@@ -502,7 +508,7 @@ function startTurn(task, prompt) {
       mine.run = launch(null);
       await mine.run.over;
     }
-    const files = differences(before, photograph(target.dir)).filter((f) => f.name !== NOTES_FILE || !mine.noted);
+    const files = differences(before, photograph(target.dir));
     turn = null;
     task.messages = task.messages.filter((m) => m.text).slice(-200);
     const said = task.messages.filter((m) => m.role === "claude").at(-1)?.text.trim() ?? "";
@@ -700,6 +706,143 @@ async function addMedia(req, params) {
   }
 }
 
+/** Every file in the film's assets/, with what kind it is and whether a shot uses it. */
+function listAssets(dir) {
+  const root = join(dir, "assets");
+  if (!existsSync(root)) return [];
+  const files = readdirSync(root, { recursive: true }).map(String)
+    .filter((f) => !f.split(sep).some((part) => part.startsWith(".")) && statSync(join(root, f)).isFile());
+  const scenes = existsSync(join(dir, "compositions")) ? readdirSync(join(dir, "compositions"), { recursive: true }).map(String) : [];
+  const code = [readText(dir, "index.html") ?? "", ...scenes.filter((f) => /\.(html|css|js)$/i.test(f)).map((f) => readText(dir, `compositions/${f}`) ?? "")].join("\n");
+  return files.sort((a, b) => a.localeCompare(b)).map((f) => {
+    const src = `assets/${f.split(sep).join("/")}`;
+    const ext = extname(f).slice(1).toLowerCase();
+    const kind = Object.keys(MEDIA).find((k) => MEDIA[k].includes(ext)) ?? "file";
+    return { src, kind, size: statSync(join(root, f)).size, used: code.includes(src) || code.includes(encodeURI(src)) };
+  });
+}
+
+/** A path inside the film's assets/, or an error. */
+function inAssets(dir, src) {
+  const path = resolve(dir, String(src ?? ""));
+  if (!path.startsWith(join(dir, "assets") + sep)) throw new Error("This file is not in the film's assets folder.");
+  return path;
+}
+
+/** Puts a file already in assets/ on the timeline, from the Media panel. */
+async function placeAsset({ src, at = 0, track = null }) {
+  needFilm();
+  const path = inAssets(film.dir, src);
+  if (!existsSync(path)) throw new Error("This file is no longer there.");
+  const ext = extname(path).slice(1).toLowerCase();
+  const kind = Object.keys(MEDIA).find((k) => MEDIA[k].includes(ext));
+  if (!kind) throw new Error(`Only pictures, videos and sounds go on the timeline.`);
+  let duration = IMAGE_SECONDS;
+  let sound = false;
+  if (kind !== "image") {
+    const media = await probe(path);
+    if (!media.duration) throw new Error(`Duration not found: ${basename(path)}.`);
+    if (media.streams.some((s) => /^(prores|dnxhd)$/.test(s.codec_name)))
+      throw new Error(`${basename(path)} is ProRes or DNxHD: export it as H.264 mp4 to see it here.`);
+    duration = media.duration;
+    sound = media.streams.some((s) => s.codec_type === "audio");
+  }
+  const name = basename(path, extname(path)).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || kind;
+  await takeHand();
+  return edit({ type: "add", src: String(src), kind, name, at: Math.min(Math.max(Number(at) || 0, 0), readFilmIn(film.dir).duration), duration, sound, track });
+}
+
+const TYPES_MEDIA = {
+  mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", svg: "image/svg+xml", avif: "image/avif",
+  mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac", ogg: "audio/ogg",
+};
+
+/** Sends a file of the film to the Media panel, in parts when the browser asks (videos). */
+function sendAsset(req, res, src) {
+  const path = inAssets(film.dir, src);
+  const size = statSync(path).size;
+  const type = TYPES_MEDIA[extname(path).slice(1).toLowerCase()] ?? "application/octet-stream";
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? "");
+  if (!range || size === 0) {
+    res.writeHead(200, { "Content-Type": type, "Content-Length": size, "Accept-Ranges": "bytes", "Cache-Control": "no-cache" });
+    return createReadStream(path).pipe(res);
+  }
+  let start = range[1] ? Number(range[1]) : Math.max(size - Number(range[2]), 0);
+  let end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+  if (start > end) (start = 0), (end = size - 1);
+  res.writeHead(206, { "Content-Type": type, "Content-Length": end - start + 1, "Content-Range": `bytes ${start}-${end}/${size}`, "Accept-Ranges": "bytes" });
+  createReadStream(path, { start, end }).pipe(res);
+}
+
+// ---- new video ----
+
+let creating = null; // { dir, name }: the video being made from the projects page
+
+const cleanPart = (text) =>
+  String(text).normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9._ -]+/g, "-").replace(/\s+/g, " ").replace(/^[-. ]+|[-. ]+$/g, "");
+
+/** Makes an empty HyperFrames project in a folder the person chooses. Its media come next, then Claude. */
+async function newVideo({ name }) {
+  const title = cleanPart(name ?? "") || "New video";
+  const parent = await chooseFolder("Choose where to create the video");
+  if (!parent) return { cancelled: true };
+  const dir = join(parent, title);
+  if (existsSync(dir)) throw new Error(`A folder named “${title}” is already there. Choose another name or place.`);
+  mkdirSync(join(dir, "assets"), { recursive: true });
+  mkdirSync(join(dir, "compositions"), { recursive: true });
+  copyFileSync(GSAP, join(dir, "assets", "gsap.min.js"));
+  const run = (command) => `npx --yes hyperframes@${NEW_HYPERFRAMES} ${command}`;
+  writeFileSync(join(dir, "package.json"), `${JSON.stringify({ name: title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "video", private: true, type: "module", scripts: { dev: run("preview"), check: run("check"), render: run("render") } }, null, 2)}\n`);
+  writeFileSync(join(dir, "hyperframes.json"), `${JSON.stringify({ $schema: "https://hyperframes.heygen.com/schema/hyperframes.json", paths: { blocks: "compositions", components: "compositions/components", assets: "assets" }, authoringSkill: "hyperframes" }, null, 2)}\n`);
+  writeFileSync(join(dir, "meta.json"), `${JSON.stringify({ id: basename(dir), name: title, createdAt: new Date().toISOString() }, null, 2)}\n`);
+  writeFileSync(indexOf(dir), `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="assets/gsap.min.js"></script>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1920px; height: 1080px; overflow: hidden; background: #000; }
+      #root { position: relative; width: 100%; height: 100%; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="10" data-width="1920" data-height="1080"></div>
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      window.__timelines["main"] = tl;
+    </script>
+  </body>
+</html>
+`);
+  creating = { dir, name: title };
+  return { dir };
+}
+
+/** One file of the new video's media, kept at its place in the folder that was dropped, under assets/. */
+async function newVideoFile(req, params) {
+  if (!creating) throw new Error("No video is being created.");
+  const parts = String(params.get("path") ?? "").split(/[\\/]/).map(cleanPart).filter((p) => p && p !== "." && p !== "..");
+  if (!parts.length) throw new Error("This file has no name.");
+  const path = join(creating.dir, "assets", ...parts);
+  mkdirSync(dirname(path), { recursive: true });
+  await pipeline(req, createWriteStream(path));
+  return { src: `assets/${parts.join("/")}` };
+}
+
+/** Opens the new video, then gives Claude the person's request with every media file. */
+function newVideoStart({ prompt = "" }) {
+  if (!creating) throw new Error("No video is being created.");
+  const { dir, name } = creating;
+  creating = null;
+  openFilm(dir);
+  const media = listAssets(dir).filter((m) => m.src !== "assets/gsap.min.js").map((m) => m.src);
+  if (String(prompt).trim()) chatWith({ text: prompt, about: name, time: 0, media, newFilm: true });
+  return state();
+}
+
 // ---- export ----
 
 const SIZES = { 720: "720p", 1080: "1080p", 2160: "4K" }; // by the picture's short side
@@ -738,7 +881,7 @@ function startExport({ from = 0, to = null, size = 1080, label = "film", format 
   const outFps = rate ? RATES[rate] : fps;
   if (!(from >= 0 && end - from >= 1 / fps - 1e-6)) throw new Error("The end must come after the start.");
 
-  const place = folder === "renders" ? join(target.dir, "renders") : folder === "downloads" ? join(HOME, "Downloads") : resolve(String(folder));
+  const place = exportFolder(target.dir, folder);
   if (folder !== "renders" && !(existsSync(place) && statSync(place).isDirectory())) throw new Error(`Folder not found: ${place}`);
   mkdirSync(place, { recursive: true });
   const part = String(label).replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "extrait";
@@ -919,11 +1062,42 @@ function cancelExport() {
 }
 
 /** Shows the film's folder or the last exported file in the Finder. */
-function reveal(what) {
-  const path = what === "project" ? film.dir : exported?.path;
+/** The folder an export goes to: the film's renders/, Downloads, or a folder the person chose. */
+const exportFolder = (dir, folder = "renders") =>
+  folder === "renders" ? join(dir, "renders") : folder === "downloads" ? join(HOME, "Downloads") : resolve(String(folder));
+
+function reveal(what, wanted = null, folder = "renders") {
+  if (what === "folder") {
+    const place = exportFolder(film.dir, folder);
+    if (folder === "renders") mkdirSync(place, { recursive: true });
+    if (!existsSync(place) || !statSync(place).isDirectory()) throw new Error(`Folder not found: ${place}`);
+    execFile("open", [place], () => {});
+    return { ok: true };
+  }
+  // A recent export, named by the page: only one of those listed by recentExports.
+  const known = wanted && recentExports(folder).find((f) => f.path === wanted)?.path;
+  const path = known ?? (what === "project" ? film.dir : exported?.path);
   if (!path || !existsSync(path)) throw new Error("This file is no longer there.");
   execFile("open", what === "file" ? [path] : ["-R", path], () => {});
   return { ok: true };
+}
+
+/** The last videos exported from this film: in renders/, in the chosen export folder, and the last export wherever it went.
+ *  Outside renders/, only files named after the film count: the editor names every export that way. */
+function recentExports(chosen = "renders") {
+  const own = `${basename(film.dir)}_`;
+  const files = [];
+  for (const folder of new Set([join(film.dir, "renders"), exportFolder(film.dir, chosen)])) {
+    if (!existsSync(folder) || !statSync(folder).isDirectory()) continue;
+    const mine = folder === join(film.dir, "renders");
+    for (const f of readdirSync(folder))
+      if (/\.(mp4|webm|mov)$/i.test(f) && (mine || f.startsWith(own))) files.push(join(folder, f));
+  }
+  if (exported?.ok && exported.path && existsSync(exported.path) && !files.includes(exported.path)) files.push(exported.path);
+  return files
+    .map((path) => ({ path, name: basename(path), at: statSync(path).mtimeMs, size: statSync(path).size }))
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 3);
 }
 
 // ---- http ----
@@ -949,6 +1123,10 @@ const API = {
     if (film?.dir !== dir) openFilm(dir);
     return state();
   },
+  "POST /api/new-video": (body) => newVideo(body),
+  "POST /api/new-video-start": (body) => newVideoStart(body),
+  "GET /api/media": () => (needFilm(), { media: listAssets(film.dir).filter((m) => m.src !== "assets/gsap.min.js") }),
+  "POST /api/place": (body) => placeAsset(body),
   "POST /api/edit": async (op) => (needFilm(), await takeHand(), edit(op)),
   "POST /api/settings": async (change) => (needFilm(), await takeHand(), changeSettings(change)),
   "POST /api/undo": async () => (needFilm(), await takeHand(), travel(film.undo, film.redo, "undo")),
@@ -956,7 +1134,8 @@ const API = {
   "POST /api/export": async (wanted) => (needFilm(), await takeHand(), startExport(wanted), { exporting: progress }),
   "POST /api/export-stop": () => cancelExport(),
   "POST /api/choose-folder": async () => ({ dir: await chooseFolder("Choose the export folder") }),
-  "POST /api/reveal": ({ what }) => (needFilm(), reveal(what)),
+  "POST /api/reveal": ({ what, path = null, folder = "renders" }) => (needFilm(), reveal(what, path, folder)),
+  "POST /api/exports": ({ folder = "renders" }) => (needFilm(), { files: recentExports(folder) }),
   "POST /api/chat": (message) => (needFilm(), chatWith(message)),
   "POST /api/chat-stop": async () => (needFilm(), await takeHand(), { chat: publicChat(film.chat) }),
   "POST /api/chat-resume": (where) => (needFilm(), handBack(where)),
@@ -979,20 +1158,6 @@ const API = {
     return { chat: publicChat(film.chat) };
   },
   "POST /api/task-resume": () => holdTask(false),
-  "POST /api/note": ({ time, key, text }) => {
-    needFilm();
-    const clip = readFilm(readIndex(), sourceDuration).clips.find((c) => c.key === key);
-    const clean = String(text).replace(/\s+/g, " ").trim();
-    if (turn) turn.noted = true;
-    if (clean) writeNotes(film.dir, [...readNotes(film.dir), { time, where: placeNote(clip, time), text: clean }]);
-    return { notes: readNotes(film.dir) };
-  },
-  "POST /api/note-delete": ({ index }) => {
-    needFilm();
-    if (turn) turn.noted = true;
-    writeNotes(film.dir, readNotes(film.dir).filter((_, i) => i !== index));
-    return { notes: readNotes(film.dir) };
-  },
 };
 
 const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml" };
@@ -1059,6 +1224,22 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith("/composition/") || url.pathname === "/player.js" || url.pathname === "/runtime.js")
     return passToPreview(req, res, url);
 
+  if (url.pathname.startsWith("/media/")) {
+    try {
+      needFilm();
+      return sendAsset(req, res, decodeURIComponent(url.pathname.slice("/media/".length)));
+    } catch (error) {
+      return json(res, 404, { error: error.message });
+    }
+  }
+  if (req.method === "POST" && url.pathname === "/api/new-video-file") {
+    try {
+      return json(res, 200, await newVideoFile(req, url.searchParams));
+    } catch (error) {
+      req.resume();
+      return json(res, 400, { error: error.message });
+    }
+  }
   if (req.method === "POST" && url.pathname === "/api/add") {
     try {
       return json(res, 200, await addMedia(req, url.searchParams));

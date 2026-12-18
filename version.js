@@ -1,7 +1,21 @@
 // Every commit bumps VERSION, here and in package.json, and adds an entry at the top of CHANGELOG.
-export const VERSION = "0.5.1";
+export const VERSION = "0.6.0";
 
 export const CHANGELOG = [
+  {
+    version: "0.6.0",
+    date: "2026-12-18",
+    changes: [
+      "New video: a pop-in (projects page and project menu) takes a name, a prompt and dropped media, makes an empty project and hands the prompt to Claude",
+      "Media: a drawer from the bottom lists every file of assets/ as thumbnails by folder, with kind tabs; drag one onto the timeline",
+      "Navigation: project menu (new, open, Finder, recent projects) and an icon bar with Agent and Media",
+      "Export: a panel docked right of the picture, folder button beside Folder, recent exports from renders/ and the chosen folder",
+      "Export: Compression menu (Best, High, Light) replaces the CRF field",
+      "GSAP 3.15.0 shipped in vendor/ and copied into new videos, never loaded from a CDN",
+      "Removed: timed notes in the editor and their API",
+      "INSTALL.md: Claude Code is required",
+    ],
+  },
   {
     version: "0.5.1",
     date: "2026-12-17",

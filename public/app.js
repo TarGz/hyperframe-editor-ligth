@@ -6,7 +6,6 @@ const GRIP = 6; // pixels at each end of a bar that trim instead of move
 
 let app = { open: false };
 let film = null; // { duration, width, height, fps, clips }
-let notes = [];
 let selected = new Set();
 let time = 0;
 let playing = false;
@@ -83,7 +82,6 @@ function take(next, { reload = false } = {}) {
   app = next;
   if (!next.open) return drawAll();
   film = next.film;
-  notes = next.notes;
   settings = next.settings ?? {};
   chat = next.chat;
   if (!sameFilm) {
@@ -91,7 +89,7 @@ function take(next, { reload = false } = {}) {
     view = { zoom: 1, x: 0, y: 0 };
     unapplied = {};
     loadWork();
-    newShot = noteTime = null;
+    newShot = null;
     opened = null;
     time = 0;
     zoom = 0;
@@ -430,7 +428,6 @@ $("frame").onclick = (e) => {
       label: KINDS[tag] ?? (short ? `“${short}”` : "Block"),
     };
     newShot = null;
-    if (noteTime !== null) closeNote();
     $("chat-text").focus();
   }
   drawWhere();
@@ -841,12 +838,6 @@ function drawRuler(k) {
     tick.style.width = `${Math.min(step, film.duration - t) * k}px`;
     out.append(tick);
   }
-  for (const note of notes) {
-    const flag = make("div", "flag");
-    flag.style.left = `${note.time * k}px`;
-    flag.title = note.text;
-    out.append(flag);
-  }
   const mark = make("div", "head-mark");
   mark.id = "head-mark";
   out.append(mark);
@@ -959,7 +950,6 @@ function drawSettings() {
   if (!list.length) {
     const askClaude = make("button", "", "Ask Claude for settings");
     askClaude.onclick = () => {
-      if (noteTime !== null) closeNote();
       $("chat-text").value = "Add settings to this shot to control ";
       $("chat-text").focus();
     };
@@ -1169,6 +1159,8 @@ function landing(e) {
 }
 
 const hasFiles = (e) => e.dataTransfer?.types.includes("Files");
+const ASSET = "application/x-hf-asset"; // a file dragged from the Media panel
+const hasAsset = (e) => e.dataTransfer?.types.includes(ASSET);
 const showLanding = (at) => {
   $("drop-line").hidden = at === null;
   if (at !== null) $("drop-line").style.left = `${NAMES + at * scale()}px`;
@@ -1176,7 +1168,7 @@ const showLanding = (at) => {
 
 // Caught everywhere: a file dropped beside the timeline would otherwise replace the editor.
 addEventListener("dragover", (e) => {
-  if (!hasFiles(e)) return;
+  if (!hasFiles(e) && !hasAsset(e)) return;
   e.preventDefault();
   const spot = landing(e);
   e.dataTransfer.dropEffect = spot ? "copy" : "none";
@@ -1189,11 +1181,12 @@ addEventListener("dragleave", (e) => {
   say("");
 });
 addEventListener("drop", (e) => {
-  if (!hasFiles(e)) return;
+  if (!hasFiles(e) && !hasAsset(e)) return;
   e.preventDefault();
   showLanding(null);
   const spot = landing(e);
-  if (spot) addFiles([...e.dataTransfer.files], spot);
+  if (spot && hasAsset(e)) placeAsset(e.dataTransfer.getData(ASSET), spot);
+  else if (spot) addFiles([...e.dataTransfer.files], spot);
 });
 
 /** Several files land one after the other. */
@@ -1213,6 +1206,185 @@ const addFiles = (files, { at, track }) =>
     }
     say("");
   });
+
+// ---- media panel ----
+// Every file in the film's assets/. A picture, video or sound is dragged from here onto the timeline.
+
+let mediaOpen = false; // the Media drawer, risen from the bottom over the picture
+let assets = [];
+const assetUrl = (src) => `/media/${src.split("/").map(encodeURIComponent).join("/")}`;
+const ASSET_ICONS = {
+  audio: "M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
+  file: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6",
+};
+const assetIcon = (d) => {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", d);
+  svg.append(path);
+  return svg;
+};
+const lengthText = (t) => (t >= 60 ? `${Math.floor(t / 60)}:${String(Math.round(t % 60)).padStart(2, "0")}` : `${t.toFixed(1)} s`);
+
+let assetKind = "all"; // the tab of the Media panel
+
+function showMedia(open) {
+  mediaOpen = open;
+  $("media").classList.toggle("open", open);
+  $("media").setAttribute("aria-hidden", String(!open));
+  $("media-toggle").classList.toggle("on", open);
+  $("media-toggle").setAttribute("aria-expanded", String(open));
+  if (open) loadAssets();
+}
+$("media-toggle").onclick = () => showMedia(!mediaOpen);
+
+// The left bar: Agent is the panel beside it; Media rises over the picture, and Agent brings the panel back.
+$("agent-btn").onclick = () => showMedia(false);
+$("media-close").onclick = () => showMedia(false);
+addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key !== "Escape" || !mediaOpen) return;
+    e.stopPropagation();
+    showMedia(false);
+  },
+  true,
+);
+for (const b of $("media-kinds").querySelectorAll("button"))
+  b.onclick = () => {
+    assetKind = b.value;
+    $("media-list").scrollTop = 0;
+    drawAssets();
+  };
+
+const loadAssets = () =>
+  app.open &&
+  inOrder(async () => {
+    assets = (await ask("/api/media")).media;
+    drawAssets();
+  });
+
+// A thumbnail loads its picture only once it scrolls into view: a film can hold a thousand files.
+const thumbs = new IntersectionObserver(
+  (seen) => {
+    for (const { isIntersecting, target } of seen) {
+      if (!isIntersecting) continue;
+      thumbs.unobserve(target);
+      target.load?.();
+    }
+  },
+  { root: $("media-list"), rootMargin: "300px" },
+);
+
+function assetCard(a) {
+  const card = make("div", `asset ${a.kind === "file" ? "file" : ""} ${a.used ? "" : "unused"}`);
+  card.title = a.used ? a.src : `${a.src}\nNot used in the film`;
+  const thumb = make("span", "thumb");
+  const length = make("span", "length");
+  if (a.kind === "image" || a.kind === "video") {
+    thumb.load = () => {
+      const pic = make(a.kind === "image" ? "img" : "video");
+      if (a.kind === "video") {
+        pic.muted = true;
+        pic.preload = "metadata";
+        pic.onloadedmetadata = () => (length.textContent = lengthText(pic.duration));
+      }
+      pic.src = assetUrl(a.src) + (a.kind === "video" ? "#t=0.5" : "");
+      thumb.prepend(pic);
+    };
+    thumbs.observe(thumb);
+  } else if (a.kind === "audio") {
+    thumb.append(assetIcon(ASSET_ICONS.audio));
+    thumb.load = () => {
+      const sound = make("audio");
+      sound.preload = "metadata";
+      sound.onloadedmetadata = () => (length.textContent = lengthText(sound.duration));
+      sound.src = assetUrl(a.src);
+    };
+    thumbs.observe(thumb);
+  } else thumb.append(assetIcon(ASSET_ICONS.file));
+  if (!a.used && a.kind !== "file") thumb.append(make("span", "tag", "UNUSED"));
+  thumb.append(length);
+  card.append(thumb, make("span", "label", a.src.split("/").at(-1)));
+  if (a.kind !== "file") {
+    card.draggable = true;
+    card.ondragstart = (e) => {
+      e.dataTransfer.setData(ASSET, a.src);
+      e.dataTransfer.effectAllowed = "copy";
+    };
+  }
+  return card;
+}
+
+function drawAssets() {
+  for (const b of $("media-kinds").querySelectorAll("button")) {
+    const count = b.value === "all" ? assets.length : assets.filter((a) => a.kind === b.value).length;
+    b.classList.toggle("on", b.value === assetKind);
+    const label = { all: "All", video: "Video", image: "Images", audio: "Sound", file: "Other" }[b.value];
+    b.replaceChildren(label, make("small", "", count ? String(count) : ""));
+  }
+  const shown = assets.filter((a) => assetKind === "all" || a.kind === assetKind);
+  thumbs.disconnect();
+  if (!shown.length)
+    return $("media-list").replaceChildren(make("p", "empty", assets.length ? "Nothing of this kind." : "No media yet. Drop files here."));
+  const folders = new Map();
+  for (const a of shown) {
+    const here = a.src.split("/").slice(1, -1).join("/") || "assets";
+    if (!folders.has(here)) folders.set(here, []);
+    folders.get(here).push(a);
+  }
+  $("media-list").replaceChildren(
+    ...[...folders].flatMap(([name, list]) => {
+      const head = make("div", "media-folder");
+      head.append(make("b", "", name), make("small", "", String(list.length)));
+      const grid = make("div", "media-grid");
+      grid.append(...list.map(assetCard));
+      return [head, grid];
+    }),
+  );
+}
+
+const placeAsset = (src, { at, track }) =>
+  inOrder(async () => {
+    say(`Adding ${src.split("/").at(-1)}…`);
+    const next = await ask("/api/place", { src, at, track });
+    if (next.created.length) selected = new Set(next.created);
+    take(next);
+    say("");
+    loadAssets();
+  });
+
+/** Files dropped on the panel are copied into the film's assets/ajouts, without going on the timeline. */
+const keepFiles = (files) =>
+  inOrder(async () => {
+    for (const file of files) {
+      say(`Adding ${file.name}…`);
+      const res = await fetch(`/api/add?${new URLSearchParams({ name: file.name, keep: "1" })}`, { method: "POST", body: file });
+      if (!res.ok) throw new Error((await res.json()).error);
+    }
+    say("");
+    loadAssets();
+  });
+$("media-files").onchange = () => (keepFiles([...$("media-files").files]), ($("media-files").value = ""));
+for (const type of ["dragenter", "dragover"])
+  $("media").addEventListener(type, (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+    $("media").classList.add("over");
+  });
+$("media").addEventListener("dragleave", (e) => {
+  if (!$("media").contains(e.relatedTarget)) $("media").classList.remove("over");
+});
+$("media").addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  $("media").classList.remove("over");
+  keepFiles([...e.dataTransfer.files]);
+});
 
 // ---- scrubbing, zoom, layout ----
 
@@ -1274,75 +1446,6 @@ new ResizeObserver(() => {
   if (!drag) drawTimeline();
 }).observe(document.body);
 
-// ---- notes ----
-
-let noteTime = null; // set while the field holds a note instead of a message to Claude
-let draft = ""; // the message that was being written when the note started
-
-function startNote() {
-  if (!film) return;
-  if (playing) togglePlay();
-  if (noteTime === null) {
-    draft = $("chat-text").value;
-    $("chat-text").value = "";
-  }
-  noteTime = time;
-  newShot = aim = null;
-  drawWhere();
-  $("chat-text").focus();
-}
-
-function closeNote() {
-  noteTime = null;
-  $("chat-text").value = draft;
-  draft = "";
-  $("chat-text").blur();
-  drawWhere();
-}
-
-function saveNote() {
-  const note = { time: noteTime, key: clipAt(noteTime)?.key ?? null, text: $("chat-text").value };
-  if (!note.text.trim()) return closeNote();
-  inOrder(async () => {
-    notes = (await ask("/api/note", note)).notes;
-    closeNote();
-    drawNotes();
-    drawTimeline();
-  });
-}
-
-/** Hands all the notes to Claude at once. It deletes each one from the list when it is done. */
-$("notes-send").onclick = () => {
-  if (!notes.length) return;
-  if (playing) togglePlay();
-  const text = notes.length > 1 ? `Handle my ${notes.length} notes.` : "Handle my note.";
-  chatDo("chat", { text, time, key: clipAt(time)?.key ?? null });
-};
-
-function drawNotes() {
-  $("pending").hidden = !notes.length;
-  $("pending-title").textContent = `${notes.length} note${notes.length > 1 ? "s" : ""} waiting`;
-  $("notes-send").textContent = notes.length > 1 ? `Send the ${notes.length} notes` : "Send the note";
-  $("notes").replaceChildren(
-    ...notes.map((note, index) => {
-      const li = make("li");
-      const remove = make("button", "", "✕");
-      remove.title = "Delete this note";
-      remove.onclick = (e) => {
-        e.stopPropagation();
-        inOrder(async () => {
-          notes = (await ask("/api/note-delete", { index })).notes;
-          drawNotes();
-          drawTimeline();
-        });
-      };
-      li.append(make("span", "at", `${timecode(note.time)} · ${note.where.split(" ")[0]}`), remove, make("p", "", note.text));
-      li.onclick = () => seek(note.time);
-      return li;
-    }),
-  );
-}
-
 // ---- Claude ----
 
 let newShot = null; // where the next message asks for a new shot, after a click on "+"
@@ -1359,13 +1462,9 @@ function drawWhere() {
   const owner = aim && film.clips.find((c) => c.key === aim.key);
   if (aim && !owner) aim = null;
   const under = clipAt(time)?.id.toUpperCase();
-  const noting = noteTime !== null;
   let where;
   let ask;
-  if (noting) {
-    where = `Note · ${clipAt(noteTime)?.id.toUpperCase() ?? "Film"} · ${timecode(noteTime)}`;
-    ask = "Write your note, it will wait in the list";
-  } else if (aim) {
+  if (aim) {
     where = `Selected: ${aim.label} in ${owner.id.toUpperCase()}`;
     ask = `Ask to change ${aim.label} in ${owner.id.toUpperCase()}…`;
   } else if (names.length) {
@@ -1378,8 +1477,6 @@ function drawWhere() {
   }
   $("chat-where").textContent = where;
   $("chat-text").placeholder = ask;
-  $("chat-send").classList.toggle("note", noting);
-  $("chat-send").innerHTML = noting ? "Add note" : ICON_SEND;
 }
 const ICON_SEND = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>';
 
@@ -1554,7 +1651,9 @@ function drawChat() {
     input?.setSelectionRange(caret, caret);
   }
   const waiting = tasks.filter((t) => t.status === "needs" || t.status === "stopped").length;
-  $("tasks-count").textContent = waiting ? `${waiting} need${waiting > 1 ? "" : "s"} you` : "";
+  $("tasks-count").textContent = waiting || "";
+  $("tasks-count").classList.toggle("hot", waiting > 0);
+  $("tasks-count").title = waiting ? `${waiting} task${waiting > 1 ? "s" : ""} need${waiting > 1 ? "" : "s"} you` : "";
 
   const working = chat.status === "working";
   const step = stepOf(runningTask());
@@ -1607,7 +1706,7 @@ function sendChat() {
   });
 }
 
-const submit = () => (noteTime === null ? sendChat() : saveNote());
+const submit = () => sendChat();
 $("chat-send").onclick = submit;
 $("hand-button").onclick = () =>
   chat.status === "working" ? chatDo("chat-stop") : chat.status === "held" ? chatDo("task-resume") : chatDo("chat-resume", where());
@@ -1700,7 +1799,6 @@ function addShotLink(text) {
 function openGhost(at, lane = pictureLanes()[0]) {
   if (!film) return;
   if (playing) togglePlay();
-  if (noteTime !== null) closeNote();
   if (ghost && !ghost.sent) closeGhost();
   const start = Math.min(Math.max(0, Math.round(at * film.fps) / film.fps), film.duration);
   const { top, height } = laneBox(lane);
@@ -2207,7 +2305,6 @@ addEventListener("keydown", (e) => {
 });
 $("chat-text").onkeydown = (e) => {
   e.stopPropagation();
-  if (e.key === "Escape" && noteTime !== null) return closeNote();
   if (e.key === "Escape") {
     newShot = aim = null;
     if (film) drawWhere();
@@ -2277,7 +2374,6 @@ addEventListener("keydown", (e) => {
   else if (key === "home") run(() => seek(range().from));
   else if (key === "end") run(() => seek(film.duration));
   else if (key === "c" && !e.repeat) run(cut);
-  else if (key === "n") run(startNote);
   else if (key === "escape" && placing) run(() => endPlacing(false));
   else if (key === "escape" && drag) run(cancelDrag);
   else if (key === "escape" && opened) run(closeShot);
@@ -2311,6 +2407,7 @@ function openProject(dir) {
 
 function showFilm() {
   $("home").hidden = true;
+  if (mediaOpen) loadAssets();
   fitStage();
   drawTimeline();
 }
@@ -2319,7 +2416,7 @@ async function showProjects() {
   if (playing) togglePlay();
   $("home").hidden = false;
   const { projects } = await ask("/api/projects");
-  if (!projects.length) sayHome("No project yet. Open a HyperFrames folder.");
+  if (!projects.length) sayHome("No project yet. Click “New video” to make one.");
   $("projects").replaceChildren(
     ...projects.map((p) => {
       const li = make("li");
@@ -2334,11 +2431,222 @@ async function showProjects() {
   );
 }
 
-$("back").onclick = () => {
+const goProjects = () => {
   sayHome("");
   showProjects().catch((error) => sayHome(error.message, true));
 };
-$("open").onclick = () => openProject();
+
+// ---- header menus ----
+// One small menu at a time, under the button that opened it. An item is [label, act, { sub, icon, key, on, side }],
+// a string is a heading, "-" a line, and { none } a grey line of text.
+
+const SVG = {
+  plus: "M12 5v14M5 12h14",
+  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  film: "M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM10 9v6l5-3z",
+  grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  finder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  export: "M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5",
+  play: "M8 5v14l11-7z",
+};
+const svgOf = (d) => {
+  const span = make("span");
+  span.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}" /></svg>`;
+  return span.firstChild;
+};
+
+let menuOwner = null;
+function closeMenu() {
+  $("nav-menu").hidden = true;
+  menuOwner?.setAttribute("aria-expanded", "false");
+  menuOwner = null;
+}
+function openMenu(owner, items, align = "left") {
+  if (menuOwner === owner) return closeMenu();
+  closeMenu();
+  if (playing) togglePlay();
+  const menu = $("nav-menu");
+  menu.replaceChildren(
+    ...items.filter(Boolean).map((item) => {
+      if (item === "-") return make("hr");
+      if (typeof item === "string") return make("h5", "", item);
+      if (item.none) return make("p", "none", item.none);
+      const [label, act, { sub, icon, key, on, side } = {}] = item;
+      const row = make("div", `item${on ? " on" : ""}`);
+      const b = make("button");
+      b.setAttribute("role", "menuitem");
+      if (icon) b.append(svgOf(icon));
+      const text = make("span", "text");
+      text.append(make("span", "", label));
+      if (sub) text.append(make("small", "", sub));
+      b.append(text);
+      if (key) b.append(make("kbd", "", key));
+      b.onclick = () => (closeMenu(), act());
+      row.append(b);
+      if (side) {
+        const extra = make("button", "side");
+        extra.title = side.title;
+        extra.setAttribute("aria-label", side.title);
+        extra.append(svgOf(side.icon));
+        extra.onclick = () => (closeMenu(), side.act());
+        row.append(extra);
+      }
+      return row;
+    }),
+  );
+  menu.hidden = false;
+  const box = owner.getBoundingClientRect();
+  const left = align === "right" ? box.right - menu.offsetWidth : box.left;
+  menu.style.left = `${clamp(left, 8, innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${box.bottom + 6}px`;
+  menuOwner = owner;
+  owner.setAttribute("aria-expanded", "true");
+}
+addEventListener("pointerdown", (e) => {
+  if (menuOwner && !e.target.closest("#nav-menu") && !menuOwner.contains(e.target)) closeMenu();
+});
+addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key !== "Escape" || !menuOwner) return;
+    e.stopPropagation();
+    closeMenu();
+  },
+  true,
+);
+
+const shortDate = (ms) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+
+$("project-btn").onclick = async () => {
+  const owner = $("project-btn");
+  if (menuOwner === owner) return closeMenu();
+  const { projects } = await ask("/api/projects").catch(() => ({ projects: [] }));
+  const others = projects.filter((p) => !p.missing).slice(0, 5);
+  openMenu(owner, [
+    ["New video…", openNv, { icon: SVG.plus }],
+    ["Open a folder…", () => openProject(), { icon: SVG.folder }],
+    app.open && ["Show in Finder", () => reveal("project"), { icon: SVG.finder, sub: app.dir }],
+    "-",
+    "Recent",
+    ...(others.length ? others.map((p) => [p.name, () => openProject(p.dir), { icon: SVG.film, sub: p.at ? shortDate(p.at) : "", on: app.open && p.dir === app.dir }]) : [{ none: "No project yet." }]),
+    "-",
+    ["All projects", goProjects, { icon: SVG.grid }],
+  ]);
+};
+
+// ---- new video ----
+// A name, a prompt and media (a folder or files). The server makes an empty HyperFrames project where the
+// person chooses, the media are copied into its assets/ keeping their folders, then Claude builds the film.
+
+let nvFiles = []; // { file, path }
+
+const shownPath = (path) => !path.split("/").some((part) => part.startsWith("."));
+
+function drawNv() {
+  $("nv-media").hidden = !nvFiles.length;
+  const size = nvFiles.reduce((sum, f) => sum + f.file.size, 0);
+  const mb = size > 1e9 ? `${(size / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(size / 1e6))} MB`;
+  const tops = [...new Set(nvFiles.map((f) => f.path.split("/")[0]))];
+  const what = tops.length === 1 && nvFiles.length > 1 ? `${tops[0]} · ` : "";
+  $("nv-media-text").textContent = `${what}${nvFiles.length} file${nvFiles.length > 1 ? "s" : ""} · ${mb}`;
+}
+
+function addNv(list) {
+  const known = new Set(nvFiles.map((f) => f.path));
+  nvFiles.push(...list.filter((f) => shownPath(f.path) && !known.has(f.path)));
+  drawNv();
+}
+
+/** Every file under what was dropped, folders included, with its path from the dropped item. */
+async function droppedFiles(transfer) {
+  const entries = [...transfer.items].map((item) => item.webkitGetAsEntry?.()).filter(Boolean); // read now: the list empties after the event
+  const out = [];
+  const walk = async (entry, base) => {
+    if (entry.name.startsWith(".")) return;
+    if (entry.isFile) return void out.push({ file: await new Promise((ok, ko) => entry.file(ok, ko)), path: base + entry.name });
+    const reader = entry.createReader();
+    for (let batch; (batch = await new Promise((ok, ko) => reader.readEntries(ok, ko))).length; )
+      for (const child of batch) await walk(child, `${base}${entry.name}/`);
+  };
+  for (const entry of entries) await walk(entry, "");
+  return out;
+}
+
+function openNv() {
+  closeMenu();
+  if (playing) togglePlay();
+  $("nv-back").hidden = false;
+  $("nv-name").focus();
+}
+
+/** Closes the pop-in: whatever screen was under it is still there. */
+function closeNv() {
+  $("nv-back").hidden = true;
+  nvFiles = [];
+  $("nv-name").value = $("nv-text").value = "";
+  drawNv();
+}
+
+$("nv-open").onclick = openNv;
+$("nv-back").addEventListener("pointerdown", (e) => {
+  if (e.target === $("nv-back")) closeNv(); // a click beside the pop-in
+});
+$("nv-close").onclick = $("nv-cancel").onclick = closeNv;
+$("nv").addEventListener("keydown", (e) => {
+  e.stopPropagation(); // typing here never drives the editor
+  if (e.key === "Escape") closeNv();
+});
+$("nv-clear").onclick = () => ((nvFiles = []), drawNv());
+$("nv-pick-files").onclick = () => $("nv-files").click();
+$("nv-pick-folder").onclick = () => $("nv-folder").click();
+$("nv-files").onchange = () => (addNv([...$("nv-files").files].map((file) => ({ file, path: file.name }))), ($("nv-files").value = ""));
+$("nv-folder").onchange = () => (addNv([...$("nv-folder").files].map((file) => ({ file, path: file.webkitRelativePath || file.name }))), ($("nv-folder").value = ""));
+for (const type of ["dragenter", "dragover"])
+  $("nv").addEventListener(type, (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+    $("nv").classList.add("over");
+  });
+$("nv").addEventListener("dragleave", (e) => {
+  if (!$("nv").contains(e.relatedTarget)) $("nv").classList.remove("over");
+});
+$("nv").addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  $("nv").classList.remove("over");
+  droppedFiles(e.dataTransfer).then(addNv, (error) => sayHome(error.message, true));
+});
+$("nv-text").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("nv").requestSubmit();
+});
+$("nv").onsubmit = (e) => {
+  e.preventDefault();
+  inOrder(async () => {
+    $("nv-go").disabled = true;
+    try {
+      sayHome("Choose where to create the video in the Finder window.");
+      const made = await ask("/api/new-video", { name: $("nv-name").value });
+      if (made.cancelled) return sayHome("");
+      let n = 0;
+      for (const { file, path } of nvFiles) {
+        sayHome(`Copying ${++n} / ${nvFiles.length}: ${path}`);
+        const res = await fetch(`/api/new-video-file?${new URLSearchParams({ path })}`, { method: "POST", body: file });
+        if (!res.ok) throw new Error((await res.json()).error);
+      }
+      sayHome("Opening…");
+      take(await ask("/api/new-video-start", { prompt: $("nv-text").value }));
+      closeNv();
+      sayHome("");
+      say("");
+      showFilm();
+    } finally {
+      $("nv-go").disabled = false;
+    }
+  });
+};
 // ---- export ----
 
 // A frame belongs to a shot when it starts inside it, so both ends go up to the next whole frame.
@@ -2408,7 +2716,17 @@ $("work-on").ondblclick = () => {
 
 let exportOpen = false;
 // The choices of the panel, kept in the browser for the next export.
-let choices = { size: 1080, format: "mp4", rate: "", crf: "", folder: "renders", folders: [] };
+let choices = { size: 1080, format: "mp4", rate: "", compression: "best", folder: "renders", folders: [] };
+// How much the video is compressed, as the CRF each format understands. Best is what HyperFrames picks itself.
+const COMPRESSION = {
+  mp4: { best: null, high: 20, light: 26 },
+  webm: { best: null, high: 24, light: 32 },
+};
+const COMPRESSION_HELP = {
+  best: "Best: looks like the original. The biggest file.",
+  high: "High: a file about half as big. The loss is hard to see.",
+  light: "Light: a file about 4 times smaller, to send by email or chat. Some loss shows on gradients and fine text.",
+};
 try {
   choices = { ...choices, ...JSON.parse(localStorage.getItem("export-choices")) };
 } catch {}
@@ -2419,6 +2737,7 @@ function openExport() {
   exportOpen = true;
   fillExport();
   drawExport();
+  drawRecentExports();
 }
 
 function closeExport() {
@@ -2440,7 +2759,8 @@ function fillExport() {
   for (const name of ["size", "format"])
     for (const b of $(`export-${name}`).children) b.classList.toggle("on", b.value === String(choices[name]));
   $("export-rate").value = choices.rate;
-  $("export-crf").value = choices.crf;
+  if (!COMPRESSION_HELP[choices.compression]) choices.compression = "best";
+  $("export-crf").value = choices.compression;
   const folders = [
     new Option("Project renders folder", "renders"),
     new Option("Downloads", "downloads"),
@@ -2461,7 +2781,7 @@ function wantedExport() {
   const from = toFrame(start);
   const to = toFrame(end) >= film.duration - 0.5 / film.fps ? film.duration : toFrame(end);
   if (to <= from) return null;
-  const crf = choices.format === "mov" || choices.crf === "" ? null : Number(choices.crf);
+  const crf = COMPRESSION[choices.format]?.[choices.compression] ?? null;
   return {
     from,
     to,
@@ -2478,15 +2798,13 @@ function drawExportInfo() {
   const mov = choices.format === "mov";
   $("export-crf").disabled = mov;
   $("export-crf-help").textContent = mov
-    ? "MOV is ProRes 4444: it has no CRF."
-    : "0 to 51. Lower keeps more detail in a bigger file. Blank lets Quality decide; 12 keeps film grain.";
+    ? "MOV keeps every detail (ProRes 4444): there is no compression to choose."
+    : `Compression makes the file smaller by dropping detail you barely see. ${COMPRESSION_HELP[choices.compression]}`;
   const wanted = wantedExport();
-  const crfBad = !mov && choices.crf !== "" && !(Number.isInteger(Number(choices.crf)) && choices.crf >= 0 && choices.crf <= 51);
   $("export-go-label").textContent = `Export ${titleOf(choices.size, choices.format)}`;
-  $("export-go").disabled = !wanted || crfBad || !!app.exporting;
-  $("export-info").classList.toggle("bad", !wanted || crfBad);
+  $("export-go").disabled = !wanted || !!app.exporting;
+  $("export-info").classList.toggle("bad", !wanted);
   if (!wanted) return void ($("export-info").textContent = "The end must come after the start, for example 0:00:12:00.");
-  if (crfBad) return void ($("export-info").textContent = "CRF goes from 0 to 51.");
   const k = wanted.size / Math.min(film.width, film.height);
   const side = (n) => 2 * Math.round((n * k) / 2);
   const rate = wanted.rate ? (wanted.rate.includes("/") ? wanted.rate.split("/").reduce((a, b) => a / b) : Number(wanted.rate)) : film.fps;
@@ -2508,8 +2826,8 @@ $("export-rate").onchange = () => {
   keepChoices();
   drawExportInfo();
 };
-$("export-crf").oninput = () => {
-  choices.crf = $("export-crf").value.trim();
+$("export-crf").onchange = () => {
+  choices.compression = $("export-crf").value;
   keepChoices();
   drawExportInfo();
 };
@@ -2518,6 +2836,7 @@ $("export-folder").onchange = () => {
   if (value !== "choose") {
     choices.folder = value;
     keepChoices();
+    drawRecentExports(); // the list follows the folder
     return;
   }
   $("export-folder").value = choices.folder;
@@ -2528,10 +2847,41 @@ $("export-folder").onchange = () => {
     choices.folder = dir;
     keepChoices();
     fillExport();
+    drawRecentExports();
   });
 };
 
+// Export opens a panel docked on the right, the whole height under the header, that pushes the editor aside.
 $("export").onclick = () => (exportOpen ? closeExport() : openExport());
+
+async function drawRecentExports() {
+  if (!app.open) return;
+  const { files } = await ask("/api/exports", { folder: choices.folder }).catch(() => ({ files: [] }));
+  const size = (bytes) => (bytes > 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`);
+  const button = (title, icon, act) => {
+    const b = make("button", "xp-icon");
+    b.type = "button";
+    b.title = title;
+    b.setAttribute("aria-label", title);
+    b.append(svgOf(icon));
+    b.onclick = act;
+    return b;
+  };
+  $("export-list").replaceChildren(
+    ...(files.length
+      ? files.map((f) => {
+          const li = make("li");
+          const what = make("span", "what");
+          what.append(make("span", "", f.name), make("small", "", `${shortDate(f.at)} · ${size(f.size)}`));
+          li.title = f.path;
+          li.append(what, button("Play", SVG.play, () => revealPath("file", f.path)), button("Show in Finder", SVG.finder, () => revealPath("export", f.path)));
+          return li;
+        })
+      : [make("li", "none", "Nothing exported yet.")]),
+  );
+}
+$("export-renders").onclick = () => inOrder(() => ask("/api/reveal", { what: "folder", folder: choices.folder }));
+
 for (const id of ["export-from", "export-to"]) {
   $(id).onfocus = () => $(id).select();
   $(id).oninput = () => {
@@ -2559,10 +2909,6 @@ $("export-form").onsubmit = (e) => {
   });
 };
 
-// The panel stays while it exports and once it is done. Without either, a click elsewhere closes it.
-addEventListener("pointerdown", (e) => {
-  if (exportOpen && !app.exporting && !app.exported && !e.target.closest("#export-panel, #export, #work")) closeExport();
-});
 
 $("export-stop").onclick = () => {
   if (!app.exporting) {
@@ -2573,17 +2919,21 @@ $("export-stop").onclick = () => {
   ask("/api/export-stop", {}).catch((error) => say(error.message, true));
 };
 const reveal = (what) => inOrder(() => ask("/api/reveal", { what }));
+const revealPath = (what, path) => inOrder(() => ask("/api/reveal", { what, path, folder: choices.folder }));
 $("export-reveal").onclick = () => reveal("export");
 $("export-open").onclick = $("export-file").onclick = () => reveal("file");
 $("export-close").onclick = closeExport;
-$("film-path").onclick = () => reveal("project");
 
 function drawExport() {
   const now = app.exporting;
   const last = !now && app.exported;
   $("export").disabled = !app.open;
   $("export-label").textContent = now ? `Export ${now.percent} %` : "Export";
-  $("export-panel").hidden = !exportOpen;
+  if ($("export-panel").hidden === exportOpen) {
+    $("export-panel").hidden = !exportOpen;
+    fitStage(); // the panel takes room from the picture and the timeline
+    if (film) drawTimeline();
+  }
   $("export-job").hidden = !(now || last);
   if (film && exportOpen) drawExportInfo();
   if (!now && !last) return;
@@ -2640,15 +2990,13 @@ function drawExportShots(now) {
 }
 
 function drawAll() {
-  $("film-name").textContent = app.open ? app.name : "";
-  $("film-path").textContent = app.dir ?? "";
-  $("film-path").hidden = !app.open;
+  $("film-name").textContent = app.open ? app.name : "Projects";
+  $("project-btn").title = app.open ? app.dir : "Project menu";
   drawExport();
   if (!app.open) return void showProjects().catch((error) => sayHome(error.message, true));
   $("total").disabled = false;
   if (document.activeElement !== $("total")) $("total").value = timecode(film.duration);
   fitStage();
-  drawNotes();
   drawChat();
   drawShotTab();
   drawTimeline();
@@ -2690,15 +3038,10 @@ events.onmessage = ({ data }) => {
   } else if (news.type === "preview-ready") refresh({ reload: true });
   else if (news.type === "preview-failed") message(`Preview impossible : ${news.message}`);
   else if (news.type === "film-changed") {
+    if (mediaOpen) loadAssets();
     say("Film changed, updating…");
     refresh({ reload: true }).then(() => say(""));
-  } else if (news.type === "notes-changed")
-    inOrder(async () => {
-      notes = (await ask("/api/state")).notes;
-      drawNotes();
-      drawTimeline();
-    });
-  else if (news.type === "export-progress") {
+  } else if (news.type === "export-progress") {
     app.exporting = news.progress;
     drawExport();
   } else if (news.type === "export-done") {
@@ -2711,6 +3054,7 @@ events.onmessage = ({ data }) => {
     } else if (exported.ok) localStorage.setItem(`export-pace:${exported.size}`, exported.seconds / exported.frames);
     if (exported) exportOpen = true; // closed or not, the result shows
     drawExport();
+    if (exported) drawRecentExports();
   }
 };
 

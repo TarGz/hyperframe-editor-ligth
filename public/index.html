@@ -7,89 +7,22 @@
   </head>
   <body>
     <header id="bar">
-      <button id="back" class="plain" title="All projects" aria-label="All projects">
-        <svg viewBox="0 0 24 24"><path d="M20 12H5m6-6-6 6 6 6" /></svg>
+      <button id="project-btn" class="menu-btn" aria-haspopup="menu" aria-expanded="false" title="Project menu">
+        <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM10 9v6l5-3z" /></svg>
+        <span id="film-name">Projects</span>
+        <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>
       </button>
-      <span id="film-name"></span>
-      <button id="film-path" class="plain" title="Show the project in the Finder"></button>
       <button id="stale" hidden title="The editor's code changed since the server started"><i></i><span>New version</span><b>Restart</b></button>
       <button id="export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg><span id="export-label">Export</span></button>
     </header>
-    <section id="export-panel" hidden>
-      <header class="xp-head">
-        <h3>Export</h3>
-        <button id="export-close" class="xp-icon" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
-      </header>
-      <div id="export-job" class="xp-card" hidden>
-        <div class="xp-file">
-          <span id="export-badge" class="xp-badge">MP4</span>
-          <div class="xp-meta">
-            <b id="export-title"></b>
-            <button id="export-file" class="xp-link" title="Open the file"></button>
-            <small id="export-stage"></small>
-          </div>
-          <button id="export-stop" class="xp-icon" title="Cancel the export" aria-label="Cancel the export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
-        </div>
-        <progress id="export-bar" max="100" value="0"></progress>
-        <p id="export-time"></p>
-        <ol id="export-shots"></ol>
-        <p id="export-where" title="Export folder"></p>
-        <div id="export-actions" class="xp-actions">
-          <button id="export-open" class="xp-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>Play</button>
-          <button id="export-reveal" class="xp-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>Show in Finder</button>
-        </div>
-      </div>
-      <form id="export-form">
-        <div class="xp-section">
-          <h4>Range</h4>
-          <div class="xp-pair">
-            <label>Start<input id="export-from" type="text" spellcheck="false" autocomplete="off" /></label>
-            <label>End<input id="export-to" type="text" spellcheck="false" autocomplete="off" /></label>
-          </div>
-        </div>
-        <div class="xp-section">
-          <h4>Quality</h4>
-          <div class="seg" id="export-size"><button type="button" value="720">720p</button><button type="button" value="1080">1080p</button><button type="button" value="2160">4K</button></div>
-        </div>
-        <details id="export-more" class="xp-section">
-          <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>Advanced</summary>
-          <h4>Format</h4>
-          <div class="seg" id="export-format"><button type="button" value="mp4">MP4</button><button type="button" value="webm">WebM</button><button type="button" value="mov">MOV</button></div>
-          <div class="xp-pair">
-            <label>Frame rate
-              <select id="export-rate">
-                <option value="">Same as film</option>
-                <option value="24000/1001">23.976 fps</option>
-                <option value="24">24 fps</option>
-                <option value="25">25 fps</option>
-                <option value="30000/1001">29.97 fps</option>
-                <option value="30">30 fps</option>
-                <option value="50">50 fps</option>
-                <option value="60">60 fps</option>
-              </select>
-            </label>
-            <label>CRF<input id="export-crf" type="number" min="0" max="51" step="1" placeholder="Auto" /></label>
-          </div>
-          <p class="help" id="export-crf-help"></p>
-        </details>
-        <div class="xp-section">
-          <h4>Folder</h4>
-          <select id="export-folder"></select>
-        </div>
-        <footer class="xp-foot">
-          <p id="export-info"></p>
-          <button id="export-go"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg><span id="export-go-label">Export</span></button>
-        </footer>
-      </form>
-    </section>
     <main id="top">
+      <nav id="rail" aria-label="Tools">
+        <button class="rail-btn on" id="agent-btn" title="Agent: Claude's tasks" aria-label="Agent"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z" /></svg><span>Agent</span><i id="tasks-count"></i></button>
+        <button class="rail-btn" id="media-toggle" title="Media: the film's files" aria-label="Media" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5" /></svg><span>Media</span></button>
+      </nav>
       <aside id="side">
-        <section id="pending" hidden>
-          <header><span id="pending-title"></span><button id="notes-send"></button></header>
-          <ol id="notes"></ol>
-        </section>
+        <header id="side-head"><b id="side-title">Agent</b></header>
         <div id="chat">
-          <header id="tasks-head"><b>Tasks</b><span id="tasks-count"></span></header>
           <div id="tasks"></div>
           <div id="ask">
             <div id="chat-where"></div>
@@ -128,11 +61,98 @@
           <label id="total-label">Film duration <input id="total" type="text" spellcheck="false" autocomplete="off" disabled /></label>
         </footer>
       </section>
+      <section id="media" aria-hidden="true">
+        <header id="media-head">
+          <b>Media</b>
+          <div id="media-kinds" role="tablist"><button type="button" value="all" class="on">All</button><button type="button" value="video">Video</button><button type="button" value="image">Images</button><button type="button" value="audio">Sound</button><button type="button" value="file">Other</button></div>
+          <label id="media-add" class="xp-btn"><input id="media-files" type="file" multiple hidden /><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg>Add files</label>
+          <button type="button" id="media-close" class="xp-icon" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+        </header>
+        <div id="media-list"></div>
+        <p id="media-hint">Drag a picture, video or sound onto the timeline · drop files here to add them</p>
+      </section>
       <aside id="settings" hidden>
         <header>Settings</header>
         <div id="settings-list"></div>
         <button id="settings-apply" hidden disabled>Apply</button>
       </aside>
+      <section id="export-panel" hidden>
+        <header class="xp-head">
+          <h3>Export</h3>
+          <button id="export-close" class="xp-icon" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+        </header>
+        <div id="export-job" class="xp-card" hidden>
+          <div class="xp-file">
+            <span id="export-badge" class="xp-badge">MP4</span>
+            <div class="xp-meta">
+              <b id="export-title"></b>
+              <button id="export-file" class="xp-link" title="Open the file"></button>
+              <small id="export-stage"></small>
+            </div>
+            <button id="export-stop" class="xp-icon" title="Cancel the export" aria-label="Cancel the export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+          </div>
+          <progress id="export-bar" max="100" value="0"></progress>
+          <p id="export-time"></p>
+          <ol id="export-shots"></ol>
+          <p id="export-where" title="Export folder"></p>
+          <div id="export-actions" class="xp-actions">
+            <button id="export-open" class="xp-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>Play</button>
+            <button id="export-reveal" class="xp-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>Show in Finder</button>
+          </div>
+        </div>
+        <form id="export-form">
+          <div class="xp-section">
+            <h4>Range</h4>
+            <div class="xp-pair">
+              <label>Start<input id="export-from" type="text" spellcheck="false" autocomplete="off" /></label>
+              <label>End<input id="export-to" type="text" spellcheck="false" autocomplete="off" /></label>
+            </div>
+          </div>
+          <div class="xp-section">
+            <h4>Quality</h4>
+            <div class="seg" id="export-size"><button type="button" value="720">720p</button><button type="button" value="1080">1080p</button><button type="button" value="2160">4K</button></div>
+          </div>
+          <details id="export-more" class="xp-section">
+            <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>Advanced</summary>
+            <h4>Format</h4>
+            <div class="seg" id="export-format"><button type="button" value="mp4">MP4</button><button type="button" value="webm">WebM</button><button type="button" value="mov">MOV</button></div>
+            <div class="xp-pair">
+              <label>Frame rate
+                <select id="export-rate">
+                  <option value="">Same as film</option>
+                  <option value="24000/1001">23.976 fps</option>
+                  <option value="24">24 fps</option>
+                  <option value="25">25 fps</option>
+                  <option value="30000/1001">29.97 fps</option>
+                  <option value="30">30 fps</option>
+                  <option value="50">50 fps</option>
+                  <option value="60">60 fps</option>
+                </select>
+              </label>
+              <label>Compression
+              <select id="export-crf">
+                <option value="best">Best</option>
+                <option value="high">High</option>
+                <option value="light">Light</option>
+              </select>
+            </label>
+            </div>
+            <p class="help" id="export-crf-help"></p>
+          </details>
+          <div class="xp-section">
+            <h4>Folder</h4>
+            <div class="xp-folder"><select id="export-folder"></select><button type="button" id="export-renders" class="xp-btn" title="Open this folder in the Finder" aria-label="Open this folder in the Finder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg></button></div>
+          </div>
+          <footer class="xp-foot">
+            <p id="export-info"></p>
+            <button id="export-go"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg><span id="export-go-label">Export</span></button>
+          </footer>
+        </form>
+        <section id="export-recent">
+          <h4>Recent exports</h4>
+          <ol id="export-list"></ol>
+        </section>
+      </section>
     </main>
     <div id="splitter"></div>
     <section id="timeline">
@@ -153,7 +173,7 @@
         </div>
       </div>
       <footer id="tl-foot">
-        <span class="keys">Space play · ←→ frame · ⇧←→ second · C cut · ⌫ delete · double-click open shot · ⌘Z undo · N note · drop a file here to add it</span>
+        <span class="keys">Space play · ←→ frame · ⇧←→ second · C cut · ⌫ delete · double-click open shot · ⌘Z undo · drop a file here to add it</span>
         <input id="zoom" type="range" min="0" max="1" step="0.001" value="0" aria-label="Timeline zoom" />
       </footer>
     </section>
@@ -205,13 +225,26 @@
       <footer><button id="miss-trim">Trim back</button><button id="miss-fill">Fill with Claude</button></footer>
     </div>
     <div id="tl-menu" role="menu" hidden></div>
+    <div id="nav-menu" role="menu" hidden></div>
     <section id="home" hidden>
       <div id="home-inner">
-        <header><h1>Projects</h1><button id="open">Open a folder…</button></header>
+        <header><h1>Projects</h1><div class="home-actions"><button id="nv-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>New video</button></div></header>
         <p id="home-message" role="status"></p>
         <ol id="projects"></ol>
       </div>
     </section>
+    <div id="nv-back" hidden>
+    <form id="nv" role="dialog" aria-modal="true" aria-labelledby="nv-title">
+      <header><b id="nv-title">New video</b><button type="button" id="nv-close" class="xp-icon" title="Cancel (Esc)" aria-label="Cancel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button></header>
+      <label class="nv-field">Name<input id="nv-name" type="text" spellcheck="false" autocomplete="off" placeholder="New video" /></label>
+      <textarea id="nv-text" rows="5" placeholder="Describe the video: what it tells, how long, the mood… Claude builds it from your media."></textarea>
+      <div id="nv-drop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg><span>Drop a folder or files, or browse <u id="nv-pick-files">files</u> · <u id="nv-pick-folder">a folder</u></span></div>
+      <input id="nv-files" type="file" multiple hidden />
+      <input id="nv-folder" type="file" webkitdirectory hidden />
+      <p id="nv-media" hidden><span id="nv-media-text"></span><button type="button" id="nv-clear" class="plain">Clear</button></p>
+      <footer><small>Media are copied into the video's assets/ folder. Finder asks where to create it.</small><button type="button" id="nv-cancel">Cancel</button><button id="nv-go">Create video</button></footer>
+    </form>
+    </div>
     <script type="module" src="app.js"></script>
   </body>
 </html>
