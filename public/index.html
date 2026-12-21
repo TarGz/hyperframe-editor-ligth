@@ -167,6 +167,7 @@
           <div id="rows"></div>
           <div id="playhead"></div>
           <div id="drop-line" hidden></div>
+          <div id="lasso" hidden></div>
           <div id="cut" hidden><button id="cut-add" title="New transition" aria-label="New transition"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button></div>
           <div id="new-hint" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></div>
           <div id="new-ghost" hidden><i class="ghost-edge" data-edge="start"></i><span id="new-ghost-text"></span><span id="new-ghost-time" class="elapsed"></span><i class="ghost-edge" data-edge="end"></i></div>
@@ -240,8 +241,8 @@
       <textarea id="nv-text" rows="5" placeholder="Describe the video: what it tells, how long, the mood… Claude builds it from your media."></textarea>
       <div id="nv-drop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg><span>Drop a folder or files, or browse <u id="nv-pick-files">files</u> · <u id="nv-pick-folder">a folder</u></span></div>
       <input id="nv-files" type="file" multiple hidden />
-      <input id="nv-folder" type="file" webkitdirectory hidden />
       <p id="nv-media" hidden><span id="nv-media-text"></span><button type="button" id="nv-clear" class="plain">Clear</button></p>
+      <p id="nv-message" role="status"></p>
       <footer><small>Media are copied into the video's assets/ folder. Finder asks where to create it.</small><button type="button" id="nv-cancel">Cancel</button><button id="nv-go">Create video</button></footer>
     </form>
     </div>

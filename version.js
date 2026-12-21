@@ -1,7 +1,20 @@
 // Every commit bumps VERSION, here and in package.json, and adds an entry at the top of CHANGELOG.
-export const VERSION = "0.6.0";
+export const VERSION = "0.7.0";
 
 export const CHANGELOG = [
+  {
+    version: "0.7.0",
+    date: "2026-12-21",
+    changes: [
+      "Up to 3 Claudes at once, one per shot; a request that needs index.html runs alone. Pause, Stop and undo are per task",
+      "A timeline edit no longer stops a Claude working inside a shot",
+      "Sound clips show their waveform",
+      "A dragged file shows the track it lands on: sounds with sounds, pictures with pictures",
+      "Timeline: drag from an empty spot to select several clips",
+      "A click on an empty part deselects, and the message is about the whole video",
+      "Fix: New video, the media folder is chosen in the Finder and copied by the server, so the page no longer freezes",
+    ],
+  },
   {
     version: "0.6.0",
     date: "2026-12-18",

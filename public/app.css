@@ -430,7 +430,7 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.7; strok
 #rows { padding: 6px 0 14px; }
 
 .row { display: flex; height: 50px; margin-bottom: 4px; }
-.row.sound { height: 34px; }
+.row.sound { height: 44px; }
 .name { position: sticky; left: 0; z-index: 5; flex: none; width: 32px; margin-right: 12px; /* room for a cursor at the very start */ display: grid; place-items: center; background: var(--bg); }
 .eye { width: 28px; height: 26px; padding: 0; border: 0; background: none; color: #b5b5b5; }
 .eye svg { width: 16px; height: 16px; margin: auto; }
@@ -455,6 +455,9 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.7; strok
 }
 .bar.narrow { padding: 0; }
 .bar.audio { color: #e2fbf2; background: #3d8f7e; }
+.wave { position: absolute; top: 0; height: 100%; pointer-events: none; fill: currentColor; opacity: 0.5; }
+.bar.audio > :is(.chip, .label-text) { position: relative; }
+.bar.audio .label-text { padding: 2px 6px; border-radius: 5px; background: rgb(0 0 0 / 28%); }
 .bar.on { background: linear-gradient(#3763cf 62%, #234aa8 62%); border: solid var(--yellow); border-width: 2px 6px; padding: 0 2px; z-index: 3; }
 .bar.on.narrow { border-width: 2px; padding: 0; }
 .bar.off { opacity: 0.35; }
@@ -670,3 +673,10 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.7; strok
 #nv-close svg { width: 17px; height: 17px; }
 #nv-cancel { color: var(--text); background: var(--raised); border-color: var(--edge); }
 #nv-cancel:hover { background: #333; }
+#nv-message { margin: 0; font-size: 13px; color: var(--dim); }
+#nv-message:empty { display: none; }
+#nv-message.bad { color: var(--warn); }
+/* where a dragged file lands: the start of a clip, on its own track */
+#drop-line.track { bottom: auto; }
+#drop-line.track::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 120px; border: 1.5px dashed var(--yellow); border-left: 0; border-radius: 0 7px 7px 0; background: rgb(247 204 60 / 14%); }
+#lasso { position: absolute; z-index: 5; border: 1px solid var(--yellow); border-radius: 3px; background: rgb(247 204 60 / 12%); pointer-events: none; }

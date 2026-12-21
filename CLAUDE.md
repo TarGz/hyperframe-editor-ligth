@@ -189,9 +189,12 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
   `RETOURS.md` when asked ("mes retours").
 - `lib/claude.js` runs the person's own `claude` command on the film's folder, one process per message,
   resumed by session id. Each request is a task with its own session, shown as a card in the left panel
-  (Needs you, Running, Done); one runs at a time, the others wait. Kept in `<film>/.hyperframes/editor-light/chat.json`.
-- Any edit made while Claude works stops it first (`takeHand`), then applies. One undo step covers all
-  the text files a turn changed; files added to `assets/` stay.
+  (Needs you, Running, Done). Kept in `<film>/.hyperframes/editor-light/chat.json`.
+- Up to 3 Claudes run at once (`film.turns`, `nextTask` in `server.js`). Each task holds a lock (`lockOf`): the file of its shot when the
+  message comes from inside a shot or with one shot selected, else `index.html`, which runs alone. A shot's Claude that needs a timing change ends
+  its reply with "TIMING: …": the editor puts the same task back in line with the `index.html` lock.
+- An edit stops only the Claude that holds what it touches (`takeIndex`, `takeFiles`); an export and "Take control" stop them all. One undo step covers
+  the text files a turn changed, without what others wrote meanwhile; files added to `assets/` stay.
 - Opening a shot (double-click) keeps the whole film loaded and limits playback, scrubbing and the
   timeline to that shot (`range()` in `public/app.js`). Claude then targets that shot.
 - Each opened shot has a tab above the timeline, next to "Film", as in After Effects.
@@ -206,6 +209,11 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
   to tell how far each shot is.
 - An image or a video of the timeline is moved and resized in the picture (`placing` in `public/app.js`, edit `place` in
   `lib/film.js`). It is written in px in the clip's own style. What is inside a scene file is not movable this way.
+- A drag from an empty spot of the timeline selects the clips its rectangle touches (`lasso` in `public/app.js`); a click there still makes a new shot.
+- Sound clips show their waveform: `/api/peaks` reads the file with ffmpeg (`peaksOf` in `server.js`), `waveOf` in `public/app.js`
+  draws the part that plays. While a file is dragged, `landingRow` shows its track: sounds with sounds, pictures with pictures.
+- With nothing selected, a message is about the whole video (`wide` in `public/app.js`): the default, and what a click on any empty
+  part gives back (`letGo`). Moving the playhead or pausing points at that moment instead.
 - Clicking in the picture aims at one element of the preview (`aim` in `public/app.js`). Its path, text and
   tag go to Claude with the message.
 - "New video" (projects page and project menu) opens a pop-in over the current screen; closing it changes nothing. It makes an empty HyperFrames project in a folder chosen in the Finder (`newVideo` in `server.js`),

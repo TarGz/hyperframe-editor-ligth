@@ -7,6 +7,7 @@ const GRIP = 6; // pixels at each end of a bar that trim instead of move
 let app = { open: false };
 let film = null; // { duration, width, height, fps, clips }
 let selected = new Set();
+let wide = true; // with nothing selected, a message is about the whole video, not the moment under the playhead
 let time = 0;
 let playing = false;
 let zoom = 0; // 0: the whole film fits, 1: MAX_ZOOM
@@ -62,7 +63,7 @@ function inOrder(work) {
 
 const edit = (op) =>
   inOrder(async () => {
-    if (chat.status === "working") say("Stopping Claude…");
+    if (runningTasks().some((t) => t.lock === "index.html")) say("Stopping Claude…");
     const next = await ask("/api/edit", op);
     if (next.created.length) selected = new Set(next.created);
     take(next);
@@ -96,6 +97,8 @@ function take(next, { reload = false } = {}) {
     $("zoom").value = 0;
     sceneLength = {};
     selected.clear();
+    wide = true;
+    sounds.clear();
     dropPlayers();
   }
   const keys = new Set(film.clips.map((c) => c.key));
@@ -411,6 +414,7 @@ $("frame").onclick = (e) => {
   if (!hit && pressedBox) return; // the part of a media that passes the edge of the film
   aim = null;
   selected = new Set(hit && hit.el === hit.host ? [hit.clip.key] : []);
+  if (!hit) wide = true;
   drawTimeline();
   if (hit) {
     const { el, clip, host } = hit;
@@ -472,6 +476,13 @@ function togglePlay() {
     player.seek(time);
   }
   player.play();
+}
+
+/** The person's own play and pause: a pause points at that moment. */
+function playPause() {
+  if (playing) wide = false;
+  togglePlay();
+  if (film) drawWhere();
 }
 
 let seekAsked = false;
@@ -616,7 +627,7 @@ addEventListener("keyup", (e) => {
   const { used } = space;
   space = null;
   if (!hand) dropHand();
-  if (!used) togglePlay();
+  if (!used) playPause();
 });
 addEventListener("blur", () => {
   space = null;
@@ -770,6 +781,51 @@ function drawTransitions() {
   }
 }
 
+const sounds = new Map(); // src -> { perSecond, peaks }, or null while it loads and when it cannot be read
+
+/** The waveform of a sound clip: only the part of the file that plays. Null until its peaks are here. */
+function waveOf(clip, k) {
+  if (!clip.src) return null;
+  if (!sounds.has(clip.src)) {
+    const { src } = clip;
+    const { dir } = app;
+    sounds.set(src, null);
+    ask("/api/peaks", { src }).then((sound) => {
+      if (app.dir !== dir) return;
+      sounds.set(src, sound);
+      if (!drag) drawTimeline();
+    }, () => {}); // no waveform: the clip stays plain
+  }
+  const sound = sounds.get(clip.src);
+  if (!sound) return null;
+  const width = clip.duration * k;
+  const span = clip.duration * clip.rate * sound.perSecond; // peaks under the clip
+  const first = clip.offset * sound.perSecond;
+  const columns = Math.max(1, Math.round(Math.min(width / 2, span)));
+  const top = [];
+  const bottom = [];
+  for (let i = 0; i < columns; i++) {
+    const from = Math.floor(first + (i / columns) * span);
+    const to = Math.max(from + 1, Math.floor(first + ((i + 1) / columns) * span));
+    let peak = 0;
+    for (let n = from; n < to; n++) peak = Math.max(peak, sound.peaks[n] ?? 0);
+    const half = Math.max(1, (peak / 255) * 46);
+    top.push(`${i} ${(50 - half).toFixed(1)}`);
+    bottom.push(`${i} ${(50 + half).toFixed(1)}`);
+  }
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "wave");
+  svg.setAttribute("viewBox", `0 0 ${Math.max(1, columns - 1)} 100`);
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.style.width = `${width}px`;
+  svg.dataset.start = clip.start;
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", `M${top.join("L")}L${bottom.reverse().join("L")}Z`);
+  svg.append(path);
+  return svg;
+}
+
 function drawBar(clip, k) {
   const bar = make("div", `bar ${clip.kind}`);
   bar.classList.toggle("on", selected.has(clip.key));
@@ -777,6 +833,8 @@ function drawBar(clip, k) {
   bar.classList.toggle("locked", clip.locked);
   bar.dataset.key = clip.key;
   bar.title = `${clip.id}\n${clip.src ?? ""}`;
+  const wave = clip.kind === "audio" && waveOf(clip, k);
+  if (wave) bar.append(wave);
   place(bar, clip, k);
   const width = clip.duration * k;
   bar.classList.toggle("narrow", width < 44);
@@ -814,6 +872,8 @@ function place(bar, clip, k) {
   bar.style.left = `${(clip.start - head) * k}px`;
   bar.style.width = `${(clip.duration + head + (clip.missingTail ?? 0)) * k}px`;
   for (const miss of bar.querySelectorAll(".miss")) miss.hidden = !!drag; // redrawn after the drag
+  const wave = bar.querySelector(".wave"); // a trim uncovers or hides it, without moving it
+  if (wave) wave.style.left = `${(drag?.grip ? Number(wave.dataset.start) - clip.start + head : head) * k}px`;
 }
 
 /** The parts of a shot with no material: those the editor marked when the shot was stretched past it. */
@@ -1023,9 +1083,10 @@ function pressedTwice(key, e) {
 
 let drag = null;
 
-/** Nothing selected, nothing pointed at. */
+/** Nothing selected, nothing pointed at: the next message is about the whole video. */
 function letGo() {
   aim = null;
+  wide = true;
   selected.clear();
   drawTimeline();
   drawWhere();
@@ -1161,19 +1222,60 @@ function landing(e) {
 const hasFiles = (e) => e.dataTransfer?.types.includes("Files");
 const ASSET = "application/x-hf-asset"; // a file dragged from the Media panel
 const hasAsset = (e) => e.dataTransfer?.types.includes(ASSET);
-const showLanding = (at) => {
-  $("drop-line").hidden = at === null;
-  if (at !== null) $("drop-line").style.left = `${NAMES + at * scale()}px`;
+let draggedAsset = null; // the kind of the file dragged from the Media drawer: the browser hides the data until the drop
+
+/** "sound" or "picture", from what is dragged. Null when the browser does not say. */
+function dropKind(e) {
+  if (hasAsset(e)) return draggedAsset === "audio" ? "sound" : "picture";
+  const type = [...(e.dataTransfer?.items ?? [])].find((item) => item.kind === "file")?.type ?? "";
+  return type.startsWith("audio/") ? "sound" : /^(video|image)\//.test(type) ? "picture" : null;
+}
+
+/** The track a file lands on: sounds among the sounds, pictures among the pictures, a new one when it is taken. */
+function landingRow(kind, { at, track }) {
+  const rows = rowsOf().map((row, i) => ({ ...row, el: $("rows").children[i] }));
+  const free = (row) => !row.clips.some((c) => at >= c.start - 1e-4 && at < endOf(c) - 1e-4);
+  const origin = $("sheet").getBoundingClientRect().top;
+  const box = (row) => {
+    const { top, height } = row.el.getBoundingClientRect();
+    return { top: top - origin, height };
+  };
+  if (kind === "sound") {
+    const lanes = rows.filter((row) => row.sound);
+    const row = lanes.find((r) => String(r.track) === track && free(r)) ?? lanes.find(free);
+    if (row) return box(row);
+    const last = rows.at(-1);
+    return last ? { top: box(last).top + box(last).height + 4, height: 44 } : null;
+  }
+  const lanes = rows.filter((row) => !row.sound);
+  if (!lanes.length) return null;
+  const covered = lanes.findIndex((row) => !free(row)); // the highest shot there: the file goes just above it
+  if (covered < 0) return box(lanes.at(-1));
+  return covered > 0 ? box(lanes[covered - 1]) : { top: box(lanes[0]).top - 5, height: 10 };
+}
+
+const showLanding = (spot, kind = null) => {
+  const line = $("drop-line");
+  line.hidden = !spot;
+  if (!spot) return;
+  const row = kind && landingRow(kind, spot);
+  line.classList.toggle("track", !!row);
+  line.classList.toggle("sound", kind === "sound");
+  line.style.left = `${NAMES + spot.at * scale()}px`;
+  line.style.top = row ? `${row.top}px` : "";
+  line.style.height = row ? `${row.height}px` : "";
 };
 
 // Caught everywhere: a file dropped beside the timeline would otherwise replace the editor.
 addEventListener("dragover", (e) => {
   if (!hasFiles(e) && !hasAsset(e)) return;
   e.preventDefault();
+  if (!$("nv-back").hidden) return void (e.dataTransfer.dropEffect = "none"); // the New video pop-in covers the film
   const spot = landing(e);
   e.dataTransfer.dropEffect = spot ? "copy" : "none";
-  showLanding(spot?.at ?? null);
-  say(spot ? `Add at ${timecode(spot.at)}` : "Drop the file on the timeline.");
+  const kind = dropKind(e);
+  showLanding(spot, kind);
+  say(spot ? `Add ${kind ? `${kind} ` : ""}at ${timecode(spot.at)}` : "Drop the file on the timeline.");
 });
 addEventListener("dragleave", (e) => {
   if (e.relatedTarget) return;
@@ -1183,29 +1285,32 @@ addEventListener("dragleave", (e) => {
 addEventListener("drop", (e) => {
   if (!hasFiles(e) && !hasAsset(e)) return;
   e.preventDefault();
+  if (!$("nv-back").hidden) return; // never into the film under the New video pop-in
   showLanding(null);
   const spot = landing(e);
   if (spot && hasAsset(e)) placeAsset(e.dataTransfer.getData(ASSET), spot);
   else if (spot) addFiles([...e.dataTransfer.files], spot);
 });
 
-/** Several files land one after the other. */
+/** Several files land one after the other, the sounds on their side and the pictures on theirs. */
 const addFiles = (files, { at, track }) =>
   inOrder(async () => {
     const added = [];
+    const starts = { sound: at, picture: at };
     for (const file of files) {
       say(`Adding ${file.name}…`);
-      const where = new URLSearchParams({ name: file.name, at, ...(track !== null && { track }) });
+      const where = new URLSearchParams({ name: file.name, at: starts[sideOf(file)], ...(track !== null && { track }) });
       const res = await fetch(`/api/add?${where}`, { method: "POST", body: file });
       const next = await res.json();
       if (!res.ok) throw new Error(next.error);
       added.push(...next.created);
       selected = new Set(added);
       take(next);
-      at = endOf(film.clips.find((c) => c.key === next.created[0]));
+      starts[sideOf(file)] = endOf(film.clips.find((c) => c.key === next.created[0]));
     }
     say("");
   });
+const sideOf = (file) => (file.type.startsWith("audio/") || /\.(mp3|wav|m4a|aac|flac|ogg)$/i.test(file.name) ? "sound" : "picture");
 
 // ---- media panel ----
 // Every file in the film's assets/. A picture, video or sound is dragged from here onto the timeline.
@@ -1311,6 +1416,7 @@ function assetCard(a) {
     card.draggable = true;
     card.ondragstart = (e) => {
       e.dataTransfer.setData(ASSET, a.src);
+      draggedAsset = a.kind;
       e.dataTransfer.effectAllowed = "copy";
     };
   }
@@ -1389,16 +1495,86 @@ $("media").addEventListener("drop", (e) => {
 // ---- scrubbing, zoom, layout ----
 
 let scrubbing = false;
-const scrub = (e) => seek((e.clientX - $("ruler").getBoundingClientRect().left) / scale());
+/** The person moves the playhead: the next message is about that moment. */
+function goTo(t) {
+  wide = false;
+  seek(t);
+}
+const scrub = (e) => goTo((e.clientX - $("ruler").getBoundingClientRect().left) / scale());
 
 $("scroll").addEventListener("pointerdown", (e) => {
   if (film && ["scroll", "sheet", "rows"].includes(e.target.id)) letGo(); // the empty space under the tracks
+});
+// So does a click on any empty part of the bars and of the Agent panel.
+const EMPTY_PARTS = "body > header, #rail, #side-head, #side-title, #tasks, #tasks > p, #viewer-head, #transport, #tl-head, #tabs, #status, #tl-foot, #tl-foot .keys";
+addEventListener("pointerdown", (e) => {
+  if (film && !e.button && $("home").hidden && e.target.matches?.(EMPTY_PARTS)) letGo();
 });
 $("ruler").onpointerdown = (e) => {
   if (!film || e.button !== 0) return;
   scrubbing = true;
   scrub(e);
 };
+
+// A drag from an empty spot of the timeline draws a rectangle: it selects every clip it touches.
+// ⇧ or ⌘ adds them to what is already selected. A press without a drag keeps its own meaning.
+let lasso = null; // { x, y, left, top, kept, before, on }: x and y in the sheet, so a scroll moves the start with the clips
+$("scroll").addEventListener(
+  "pointerdown",
+  (e) => {
+    lasso = null;
+    if (!film || e.button || !(["scroll", "sheet", "rows"].includes(e.target.id) || e.target.matches(".lane, .row"))) return;
+    const view = $("scroll").getBoundingClientRect();
+    if (e.clientX - view.left >= $("scroll").clientWidth || e.clientY - view.top >= $("scroll").clientHeight) return; // a scroll bar
+    const sheet = $("sheet").getBoundingClientRect();
+    const before = new Set(selected); // read before the press lets go of it
+    lasso = { x: e.clientX - sheet.left, y: e.clientY - sheet.top, left: e.clientX, top: e.clientY, before, kept: e.shiftKey || e.metaKey ? before : new Set(), on: false };
+  },
+  { capture: true },
+);
+
+function lassoTo(e) {
+  if (!lasso.on) {
+    if (Math.hypot(e.clientX - lasso.left, e.clientY - lasso.top) < 4) return;
+    lasso.on = true;
+    pressed = null; // no new shot at the release
+    hideHint();
+  }
+  const scroll = $("scroll");
+  const view = scroll.getBoundingClientRect();
+  const past = (at, from, to) => (at < from ? at - from : at > to ? at - to : 0);
+  scroll.scrollLeft += past(e.clientX, view.left + NAMES, view.right - 24);
+  scroll.scrollTop += past(e.clientY, view.top + 62, view.bottom - 12);
+  const sheet = $("sheet").getBoundingClientRect();
+  const x = clamp(e.clientX - sheet.left, NAMES, sheet.width);
+  const y = clamp(e.clientY - sheet.top, 0, sheet.height);
+  const box = { left: Math.min(x, lasso.x), top: Math.min(y, lasso.y), right: Math.max(x, lasso.x), bottom: Math.max(y, lasso.y) };
+  const el = $("lasso");
+  el.hidden = false;
+  Object.assign(el.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.right - box.left}px`, height: `${box.bottom - box.top}px` });
+  const next = new Set(lasso.kept);
+  for (const bar of document.querySelectorAll("#rows .bar")) {
+    const r = bar.getBoundingClientRect();
+    if (r.left - sheet.left < box.right && r.right - sheet.left > box.left && r.top - sheet.top < box.bottom && r.bottom - sheet.top > box.top)
+      next.add(bar.dataset.key);
+  }
+  lassoSelect(next);
+}
+
+function lassoSelect(next) {
+  if (next.size === selected.size && [...next].every((key) => selected.has(key))) return;
+  aim = null;
+  selected = next;
+  drawTimeline();
+  drawWhere();
+}
+
+function endLasso(keep = true) {
+  if (lasso?.on && !keep) lassoSelect(lasso.before);
+  lasso = null;
+  $("lasso").hidden = true;
+}
+addEventListener("pointercancel", () => endLasso());
 
 let resizing = null;
 $("splitter").onpointerdown = (e) => (resizing = { y: e.clientY, height: $("timeline").offsetHeight });
@@ -1407,6 +1583,7 @@ addEventListener("pointermove", (e) => {
   if (workDrag) workTo(e);
   else if (scrubbing) scrub(e);
   else if (drag) dragTo(e);
+  else if (lasso) lassoTo(e);
   else if (resizing) {
     $("timeline").style.height = `${clamp(resizing.height + resizing.y - e.clientY, 160, innerHeight - 180)}px`;
     fitStage();
@@ -1414,6 +1591,7 @@ addEventListener("pointermove", (e) => {
 });
 addEventListener("pointerup", () => {
   if (drag) drop();
+  endLasso();
   scrubbing = false;
   workDrag = null;
   resizing = null;
@@ -1455,8 +1633,10 @@ function where() {
   return { opened, time, key: aim?.key ?? clipAt(time)?.key ?? null, selected: [...selected], target };
 }
 
+const isWhole = () => wide && !aim && !selected.size;
+
 /** The field below says plainly what a message will be about: a thing clicked in the picture, the shots
- *  selected, or the moment the playhead is on. */
+ *  selected, the moment the playhead was put on, or the whole video. */
 function drawWhere() {
   const names = film.clips.filter((c) => selected.has(c.key)).map((c) => c.id.toUpperCase());
   const owner = aim && film.clips.find((c) => c.key === aim.key);
@@ -1471,6 +1651,9 @@ function drawWhere() {
     const shots = names.length > 3 ? `${names.length} shots` : names.join(", ");
     where = `Selected: ${shots}`;
     ask = `Ask to change ${shots}…`;
+  } else if (wide) {
+    where = opened ? `Whole shot ${openedClip().id.toUpperCase()}` : "Whole video";
+    ask = opened ? "Ask for a change to this shot…" : "Ask for a change to the whole video…";
   } else {
     where = `At ${timecode(time)}${under ? ` · on ${under}` : ""}`;
     ask = `Ask for a change at ${timecode(time)}…`;
@@ -1499,12 +1682,21 @@ const openTasks = new Set();
 const foldedGroups = new Set(JSON.parse(localStorage.getItem("folded-groups") ?? "[]"));
 let lastStatus = new Map();
 
-const runningTask = () => chat.tasks?.find((t) => t.status === "running");
+const runningTasks = () => (chat.tasks ?? []).filter((t) => t.status === "running");
 const stepOf = (task) => (task?.messages.at(-1)?.role === "step" ? task.messages.at(-1).text : "");
 const lastSaid = (task) => task.messages.filter((m) => m.role === "claude" && m.text.trim()).at(-1)?.text.trim() ?? "";
 function ago(at) {
   const s = Math.max(0, (Date.now() - at) / 1000);
   return s < 60 ? "now" : s < 3600 ? `${Math.floor(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 86400)} d`;
+}
+
+/** Why a task has not started. */
+function waitsFor(task) {
+  if (task.timing) return "Shot done · waits to change its timing";
+  if (task.lock === "index.html") return "Waits for the tasks before it: it needs the whole film";
+  const busy = chat.tasks.filter((t) => t !== task && ["running", "held", "queued"].includes(t.status) && t.at <= task.at);
+  if (busy.some((t) => t.lock === task.lock)) return "Waits for the task on the same shot";
+  return busy.some((t) => t.lock === "index.html") ? "Waits for the task that holds the whole film" : "Waits for a free Claude (3 at most)";
 }
 
 function drawTask(task) {
@@ -1520,7 +1712,7 @@ function drawTask(task) {
   const main = make("div", "task-main");
   const title = make("b", "", task.about);
   const when = make("small");
-  if (task.status === "running") when.className = "elapsed";
+  if (task.status === "running") (when.className = "elapsed"), (when.dataset.since = task.started);
   else if (task.status === "held") when.textContent = "paused";
   else when.textContent = task.status === "queued" ? "waiting" : ago(task.ended ?? task.at);
   title.append(when);
@@ -1530,7 +1722,8 @@ function drawTask(task) {
   const sub =
     task.status === "running" ? stepOf(task) || "Starting…"
     : task.status === "held" ? `Paused${stepOf(task) ? ` · ${stepOf(task)}` : ""}`
-    : task.status === "queued" ? "Waits for the task before it"
+    : task.status === "queued" ? waitsFor(task)
+    : task.breach && task.status !== "stopped" ? (task.breach === "several" ? "One of the last Claudes changed files outside its shot: check the film" : "Also changed files outside its shot: check the film")
     : task.status === "needs" ? said.split("\n").at(-1)
     : task.status === "failed" ? task.messages.filter((m) => m.role === "error").at(-1)?.text ?? "Failed"
     : task.status === "stopped" ? "Stopped · Resume it, or delete it"
@@ -1576,9 +1769,9 @@ function drawTask(task) {
   if (task.status === "running" || task.status === "held") {
     const held = task.status === "held";
     const hold = make("button", held ? "go" : "", held ? "Resume" : "Pause");
-    hold.onclick = () => chatDo(held ? "task-resume" : "task-pause");
+    hold.onclick = () => chatDo(held ? "task-resume" : "task-pause", { id: task.id });
     const stop = make("button", "stop", "Stop");
-    stop.onclick = () => chatDo("chat-stop");
+    stop.onclick = () => chatDo("chat-stop", { id: task.id });
     actions.append(hold, stop);
   } else if (task.status !== "queued") {
     if (task.status === "stopped") {
@@ -1596,7 +1789,7 @@ function drawTask(task) {
       reply.value = "";
       replies.delete(task.id);
       inOrder(async () => {
-        chat = (await ask("/api/chat", { ...where(), key: task.key, text, task: task.id })).chat;
+        chat = (await ask("/api/chat", { ...where(), key: task.key, whole: task.about === "Whole video" && isWhole(), text, task: task.id })).chat;
         drawChat();
       });
     };
@@ -1656,14 +1849,16 @@ function drawChat() {
   $("tasks-count").title = waiting ? `${waiting} task${waiting > 1 ? "s" : ""} need${waiting > 1 ? "" : "s"} you` : "";
 
   const working = chat.status === "working";
-  const step = stepOf(runningTask());
+  const busy = runningTasks();
+  const step = busy.length === 1 ? stepOf(busy[0]) : "";
   document.body.classList.toggle("claude", working);
   const held = chat.status === "held";
   $("hand").hidden = chat.status === "idle";
-  $("hand-text").textContent = working ? `Claude is using the editor${step ? ` · ${step}` : ""}` : held ? "Claude is paused" : "You are in control";
+  $("hand-text").textContent = busy.length > 1 ? `${busy.length} Claudes are working` : working ? `Claude is working on ${busy[0].lock === "index.html" ? "the film" : "one shot"}${step ? ` · ${step}` : ""}` : held ? "Claude is paused" : "You are in control";
   $("hand-button").textContent = working ? "Take control" : held ? "Resume" : "Hand back to Claude";
   $("hand-leave").hidden = working;
-  $("hand-time").hidden = !working;
+  $("hand-time").hidden = busy.length !== 1;
+  $("hand-time").dataset.since = busy[0]?.started ?? "";
   drawElapsed();
   if (film) drawWhere();
   if (ghost?.asked && !["running", "held", "queued"].includes(tasks.find((t) => t.id === ghost.task)?.status)) ghost = null; // the real shot is on the timeline
@@ -1672,9 +1867,10 @@ function drawChat() {
 
 /** Claude cannot say how much is left, so the editor shows that it is alive and for how long. */
 function drawElapsed() {
-  if (chat.status !== "working" || !chat.since) return;
-  const s = Math.max(0, Math.floor((Date.now() - chat.since) / 1000));
-  for (const el of document.querySelectorAll(".elapsed")) el.textContent = `${Math.floor(s / 60)}:${pad(s % 60)}`;
+  for (const el of document.querySelectorAll(".elapsed[data-since]")) {
+    const s = Math.max(0, Math.floor((Date.now() - Number(el.dataset.since)) / 1000));
+    el.textContent = `${Math.floor(s / 60)}:${pad(s % 60)}`;
+  }
 }
 setInterval(drawElapsed, 1000);
 
@@ -1690,6 +1886,7 @@ function aboutHere() {
   if (owner) return `${aim.label} · ${owner.id.toUpperCase()}`;
   const names = film.clips.filter((c) => selected.has(c.key)).map((c) => c.id.toUpperCase());
   if (names.length) return names.length > 3 ? `${names.length} shots` : names.join(", ");
+  if (wide) return opened ? openedClip().id.toUpperCase() : "Whole video";
   return `${clipAt(time)?.id.toUpperCase() ?? "Film"} · ${timecode(time)}`;
 }
 
@@ -1698,7 +1895,7 @@ function sendChat() {
   if (!film || !text.trim()) return;
   if (playing) togglePlay();
   inOrder(async () => {
-    chat = (await ask("/api/chat", { ...where(), text, about: aboutHere() })).chat;
+    chat = (await ask("/api/chat", { ...where(), whole: isWhole(), text, about: aboutHere() })).chat;
     $("chat-text").value = "";
     aim = null;
     drawWhere();
@@ -2252,7 +2449,7 @@ $("miss-fill").onclick = () => {
         ? `Shot #${clip.id} was stretched ${span.toFixed(2)} s past the end of its material: ${where} is empty. Make the material for that time, in the shot's own look and motion, continuing from its last moment. Then set the shot's timing to end at ${part.to.toFixed(3)} s and remove the ${attr} attribute.`
         : `Shot #${clip.id} lasts until ${timecode(part.to)}, but its animation ends at ${timecode(part.from)}: ${where} only holds the last frame. Extend the animation so it fills the whole shot, in its own look and motion, without changing what plays before ${timecode(part.from)}.`;
   inOrder(async () => {
-    chat = (await ask("/api/chat", { ...where_(clip), text, about: `${clip.id.toUpperCase()} · missing ${part.edge === "start" ? "start" : "end"}` })).chat;
+    chat = (await ask("/api/chat", { ...where_(clip), timing: true, text, about: `${clip.id.toUpperCase()} · missing ${part.edge === "start" ? "start" : "end"}` })).chat;
     drawChat();
   });
 };
@@ -2306,8 +2503,8 @@ addEventListener("keydown", (e) => {
 $("chat-text").onkeydown = (e) => {
   e.stopPropagation();
   if (e.key === "Escape") {
-    newShot = aim = null;
-    if (film) drawWhere();
+    newShot = null;
+    if (film) letGo();
     $("chat-text").blur();
   }
   if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
@@ -2369,13 +2566,14 @@ addEventListener("keydown", (e) => {
   else if (key === ",") run(() => stepView(false));
   else if (key === "/") run(() => zoomView(1 / viewScale()));
   else if (key === "?") run(fitView);
-  else if (key === "arrowleft") run(() => seek(time - step));
-  else if (key === "arrowright") run(() => seek(time + step));
-  else if (key === "home") run(() => seek(range().from));
-  else if (key === "end") run(() => seek(film.duration));
+  else if (key === "arrowleft") run(() => goTo(time - step));
+  else if (key === "arrowright") run(() => goTo(time + step));
+  else if (key === "home") run(() => goTo(range().from));
+  else if (key === "end") run(() => goTo(film.duration));
   else if (key === "c" && !e.repeat) run(cut);
   else if (key === "escape" && placing) run(() => endPlacing(false));
   else if (key === "escape" && drag) run(cancelDrag);
+  else if (key === "escape" && lasso) run(() => endLasso(false));
   else if (key === "escape" && opened) run(closeShot);
   else if ((key === "backspace" || key === "delete") && selected.size) run(() => edit({ type: "delete", keys: [...selected] }));
 });
@@ -2383,13 +2581,15 @@ addEventListener("keydown", (e) => {
 // Space must always mean play, never "press the last button clicked".
 addEventListener("click", (e) => e.target.closest("button")?.blur());
 
-$("play").onclick = togglePlay;
+$("play").onclick = playPause;
 
 // ---- projects ----
 
 const sayHome = (text, bad = false) => {
-  $("home-message").textContent = text;
-  $("home-message").classList.toggle("bad", bad);
+  for (const id of ["home-message", "nv-message"]) { // the pop-in hides the page's own message
+    $(id).textContent = text;
+    $(id).classList.toggle("bad", bad);
+  }
 };
 
 function openProject(dir) {
@@ -2538,17 +2738,19 @@ $("project-btn").onclick = async () => {
 // A name, a prompt and media (a folder or files). The server makes an empty HyperFrames project where the
 // person chooses, the media are copied into its assets/ keeping their folders, then Claude builds the film.
 
-let nvFiles = []; // { file, path }
+let nvFiles = []; // { file, path }: dropped, or picked one by one
+let nvFolders = []; // { dir, name, count, size }: chosen in the Finder, copied by the server
 
 const shownPath = (path) => !path.split("/").some((part) => part.startsWith("."));
 
 function drawNv() {
-  $("nv-media").hidden = !nvFiles.length;
-  const size = nvFiles.reduce((sum, f) => sum + f.file.size, 0);
+  const count = nvFiles.length + nvFolders.reduce((sum, f) => sum + f.count, 0);
+  $("nv-media").hidden = !count;
+  const size = nvFiles.reduce((sum, f) => sum + f.file.size, 0) + nvFolders.reduce((sum, f) => sum + f.size, 0);
   const mb = size > 1e9 ? `${(size / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(size / 1e6))} MB`;
-  const tops = [...new Set(nvFiles.map((f) => f.path.split("/")[0]))];
-  const what = tops.length === 1 && nvFiles.length > 1 ? `${tops[0]} · ` : "";
-  $("nv-media-text").textContent = `${what}${nvFiles.length} file${nvFiles.length > 1 ? "s" : ""} · ${mb}`;
+  const tops = [...new Set([...nvFolders.map((f) => f.name), ...nvFiles.map((f) => f.path.split("/")[0])])];
+  const what = tops.length === 1 && count > 1 ? `${tops[0]} · ` : "";
+  $("nv-media-text").textContent = `${what}${count} file${count > 1 ? "s" : ""} · ${mb}`;
 }
 
 function addNv(list) {
@@ -2561,12 +2763,18 @@ function addNv(list) {
 async function droppedFiles(transfer) {
   const entries = [...transfer.items].map((item) => item.webkitGetAsEntry?.()).filter(Boolean); // read now: the list empties after the event
   const out = [];
+  const seen = new Set(); // some browsers hand the same batch again: a folder is read once, a file kept once
   const walk = async (entry, base) => {
-    if (entry.name.startsWith(".")) return;
-    if (entry.isFile) return void out.push({ file: await new Promise((ok, ko) => entry.file(ok, ko)), path: base + entry.name });
+    const path = base + entry.name;
+    if (entry.name.startsWith(".") || seen.has(path) || out.length >= 5000) return;
+    seen.add(path);
+    if (entry.isFile) return void out.push({ file: await new Promise((ok, ko) => entry.file(ok, ko)), path });
     const reader = entry.createReader();
-    for (let batch; (batch = await new Promise((ok, ko) => reader.readEntries(ok, ko))).length; )
-      for (const child of batch) await walk(child, `${base}${entry.name}/`);
+    for (let batch; (batch = await new Promise((ok, ko) => reader.readEntries(ok, ko))).length; ) {
+      const fresh = batch.filter((child) => !seen.has(`${path}/${child.name}`));
+      if (!fresh.length) break;
+      for (const child of fresh) await walk(child, `${path}/`);
+    }
   };
   for (const entry of entries) await walk(entry, "");
   return out;
@@ -2583,6 +2791,8 @@ function openNv() {
 function closeNv() {
   $("nv-back").hidden = true;
   nvFiles = [];
+  nvFolders = [];
+  sayHome("");
   $("nv-name").value = $("nv-text").value = "";
   drawNv();
 }
@@ -2596,23 +2806,32 @@ $("nv").addEventListener("keydown", (e) => {
   e.stopPropagation(); // typing here never drives the editor
   if (e.key === "Escape") closeNv();
 });
-$("nv-clear").onclick = () => ((nvFiles = []), drawNv());
+$("nv-clear").onclick = () => ((nvFiles = []), (nvFolders = []), drawNv());
 $("nv-pick-files").onclick = () => $("nv-files").click();
-$("nv-pick-folder").onclick = () => $("nv-folder").click();
+// The Finder window comes from the server: the browser's own folder picker can leave the page blocked.
+$("nv-pick-folder").onclick = () => {
+  sayHome("Choose your media folder in the Finder window.");
+  inOrder(async () => {
+    const picked = await ask("/api/pick-media-folder", {});
+    sayHome("");
+    if (picked.cancelled || $("nv-back").hidden) return;
+    nvFolders = [...nvFolders.filter((f) => f.dir !== picked.dir), picked];
+    drawNv();
+  });
+};
 $("nv-files").onchange = () => (addNv([...$("nv-files").files].map((file) => ({ file, path: file.name }))), ($("nv-files").value = ""));
-$("nv-folder").onchange = () => (addNv([...$("nv-folder").files].map((file) => ({ file, path: file.webkitRelativePath || file.name }))), ($("nv-folder").value = ""));
 for (const type of ["dragenter", "dragover"])
-  $("nv").addEventListener(type, (e) => {
+  $("nv-back").addEventListener(type, (e) => {
     if (!hasFiles(e)) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = "copy";
     $("nv").classList.add("over");
   });
-$("nv").addEventListener("dragleave", (e) => {
-  if (!$("nv").contains(e.relatedTarget)) $("nv").classList.remove("over");
+$("nv-back").addEventListener("dragleave", (e) => {
+  if (!$("nv-back").contains(e.relatedTarget)) $("nv").classList.remove("over");
 });
-$("nv").addEventListener("drop", (e) => {
+$("nv-back").addEventListener("drop", (e) => {
   if (!hasFiles(e)) return;
   e.preventDefault();
   e.stopPropagation();
@@ -2630,6 +2849,10 @@ $("nv").onsubmit = (e) => {
       sayHome("Choose where to create the video in the Finder window.");
       const made = await ask("/api/new-video", { name: $("nv-name").value });
       if (made.cancelled) return sayHome("");
+      for (const { dir, name, count } of nvFolders) {
+        sayHome(`Copying ${name}: ${count} files…`);
+        await ask("/api/new-video-folder", { dir });
+      }
       let n = 0;
       for (const { file, path } of nvFiles) {
         sayHome(`Copying ${++n} / ${nvFiles.length}: ${path}`);
@@ -3006,6 +3229,15 @@ function drawAll() {
 
 const refresh = (options) => inOrder(async () => take(await ask("/api/state"), options));
 
+/** A Claude finished, or a file changed: the film loads again, once the person lets go of what they drag. */
+let changeWaits = null;
+function filmChanged() {
+  clearTimeout(changeWaits);
+  if (drag || lasso) return void (changeWaits = setTimeout(filmChanged, 250));
+  say("Film changed, updating…");
+  refresh({ reload: true }).then(() => say(""));
+}
+
 const events = new EventSource("/events");
 let restarting = false;
 events.onopen = () => (restarting ? location.reload() : refresh());
@@ -3038,9 +3270,9 @@ events.onmessage = ({ data }) => {
   } else if (news.type === "preview-ready") refresh({ reload: true });
   else if (news.type === "preview-failed") message(`Preview impossible : ${news.message}`);
   else if (news.type === "film-changed") {
+    sounds.clear(); // a sound may have been replaced under the same name
     if (mediaOpen) loadAssets();
-    say("Film changed, updating…");
-    refresh({ reload: true }).then(() => say(""));
+    filmChanged();
   } else if (news.type === "export-progress") {
     app.exporting = news.progress;
     drawExport();
