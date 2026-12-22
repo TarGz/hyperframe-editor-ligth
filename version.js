@@ -1,7 +1,12 @@
 // Every commit bumps VERSION, here and in package.json, and adds an entry at the top of CHANGELOG.
-export const VERSION = "0.11.0";
+export const VERSION = "0.11.1";
 
 export const CHANGELOG = [
+  {
+    version: "0.11.1",
+    date: "2026-12-22",
+    changes: ["Install: Claude checks every software requirement and shows a table of versions before going on"],
+  },
   {
     version: "0.11.0",
     date: "2026-12-22",

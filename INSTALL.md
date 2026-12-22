@@ -9,18 +9,24 @@ Ask before installing anything with Homebrew, and say what it is for in one line
 
 ## 1. Check what is needed
 
-Run each check. Install only what is missing.
+Run every check below, even if you think it is there. Install only what is missing or too old.
+A check passes only when the command runs and prints a version; "command not found" or an older version fails it.
 
 | Needed | Check | If missing |
 | --- | --- | --- |
 | macOS | `sw_vers` | Stop: the editor runs on a Mac only. |
 | Git | `git --version` | `xcode-select --install`, then wait for the person to finish the window that opens. |
 | Homebrew (to install the rest) | `brew --version` | Ask the person to install it from https://brew.sh (it asks for their Mac password, which only they can type), then continue. |
-| Node.js 22 or newer | `node -v` | `brew install node` |
-| ffmpeg (adding media, export in 720p) | `ffprobe -version` | `brew install ffmpeg` |
+| Node.js 22 or newer | `node -v` (must print v22 or higher) | `brew install node`; if it is older, `brew upgrade node` |
+| npx (comes with Node) | `npx -v` | Reinstall Node: `brew reinstall node` |
+| ffmpeg and ffprobe (adding media, waveforms, export in 720p) | `ffmpeg -version` and `ffprobe -version` | `brew install ffmpeg` |
 | Claude Code (Tasks, new shots, Custom transitions) | `claude --version` | Required. Install it with `curl -fsSL https://claude.ai/install.sh \| bash`, then ask the person to run `claude` once in Terminal to sign in with their account (only they can). |
 
 HyperFrames itself needs no install: the editor runs the version each film asks for, with `npx`.
+
+When all is installed, run every check again, then show the person one short table: each requirement, its
+version, and "OK" or what is still missing. Do not go on to step 2 while a line is not OK, except Claude Code's
+sign-in, which the person does themselves.
 
 ## 2. Get the editor
 
