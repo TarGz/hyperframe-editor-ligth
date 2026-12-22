@@ -236,6 +236,13 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
   The project menu uses `openMenu` in `public/app.js` (`#nav-menu`).
 - A bar of icons left of the panel (`#rail`): Agent (the panel beside it) and Media (the drawer). Agent's badge counts the
   tasks that need the person, in yellow. Media has no badge: its count is in the drawer's tabs.
+- Sounds (audio, and videos with `data-has-audio`) show a thin volume line: HyperFrames' `data-automation` volume lane times
+  `data-volume`, fades folded in (`gainOf` in `public/app.js`). A double-click opens a Volume lane under the clip (`gainRow`):
+  its bar has ‹ ◆ › (previous keyframe, add or remove one at the playhead, next) and the volume at the playhead in % (Enter sets
+  a keyframe there); in the graph a click adds a keyframe, a drag on the line moves the segment, ⌥-click or ⌫ removes one.
+  Edit `gain` in `lib/film.js` writes the whole gain as points (0 to 1): data-volume back to 1, fades removed, other lanes kept.
+- Right-click a sound → "Speed…": a slider from −100 (0.5×) to +100 (5×), 0 normal, double-click back to 0 (`showSpeed` in
+  `public/app.js`, edit `speed` in `lib/film.js`: `data-playback-rate`; the clip keeps its length unless the file ends sooner).
 - Versions: the button next to the film's name (`#version-btn`, `drawVersion`/`openVersions` in `public/app.js`) shows "v3", "v3 · Edited"
   or "Not saved as a version"; its menu saves a named version (⌘S) and restores one. A version copies only index.html and
   `compositions/` (`photograph`), never `assets/`, to `<film>/.hyperframes/editor-light/versions/` (`saveVersion`, `restoreVersion` in `server.js`).

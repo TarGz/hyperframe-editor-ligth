@@ -1,7 +1,17 @@
 // Every commit bumps VERSION, here and in package.json, and adds an entry at the top of CHANGELOG.
-export const VERSION = "0.8.0";
+export const VERSION = "0.9.0";
 
 export const CHANGELOG = [
+  {
+    version: "0.9.0",
+    date: "2026-12-22",
+    changes: [
+      "Volume keyframes: a double-click on a sound opens a Volume lane under it, with keyframes, a value field and ‹ ◆ › at the playhead",
+      "Sounds show their volume line, fades included",
+      "Edit mode stays open while scrubbing; Esc closes it",
+      "Right-click a sound → Speed…: from 0.5× to 5×",
+    ],
+  },
   {
     version: "0.8.0",
     date: "2026-12-22",

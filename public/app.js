@@ -221,7 +221,7 @@ function patchPreview(before, after) {
   const changes = [];
   for (const [i, next] of after.clips.entries()) {
     const old = before.clips[i];
-    if (old.key !== next.key || old.hidden !== next.hidden || old.automation !== next.automation) return false;
+    if (old.key !== next.key || old.hidden !== next.hidden || old.automation !== next.automation || old.rate !== next.rate) return false;
     const attrs = Object.entries(next.attrs).filter(([name, value]) => old.attrs[name] !== value);
     const moved = old.style !== next.style;
     if (moved && otherStyle(old.style) !== otherStyle(next.style)) return false;
@@ -767,6 +767,8 @@ function drawTimeline() {
     }
     line.append(name, lane);
     body.append(line);
+    const open = row.clips.find((c) => c.key === editing && c.sound && !c.locked);
+    if (open) body.append(gainRow(open, k));
   }
   $("rows").replaceChildren(body);
   drawTransitions();
@@ -857,6 +859,272 @@ function waveOf(clip, k) {
   return svg;
 }
 
+// ---- volume line ----
+// A sound's volume as keyframes (HyperFrames' volume lane). The clip shows it as a thin line. A double-click opens a
+// Volume lane under the clip: a click adds a keyframe, a drag on the line moves the segment, a keyframe drags in time
+// and volume, ⌥-click or ⌫ removes it. Its bar sets the volume at the playhead and adds or removes a keyframe there.
+
+let gainDrag = null;
+let gainPoint = null; // { key, i }: the point picked last, which ⌫ removes
+
+const valueAt = (points, t) => {
+  if (t <= points[0].t) return points[0].v;
+  for (let i = 1; i < points.length; i++)
+    if (t <= points[i].t) {
+      const a = points[i - 1];
+      const b = points[i];
+      return b.t - a.t < 1e-6 ? b.v : a.v + ((b.v - a.v) * (t - a.t)) / (b.t - a.t);
+    }
+  return points.at(-1).v;
+};
+
+/** What the clip plays at, from its start: the volume lane times data-volume, the fades folded in.
+ *  Without keyframes, two implicit points hold the clip's volume from end to end. */
+function gainOf(clip) {
+  let lane = null;
+  try {
+    lane = JSON.parse(clip.automation ?? "null")?.lanes?.find((l) => l.target === "volume")?.points ?? null;
+  } catch {
+    lane = null;
+  }
+  const d = clip.duration;
+  let points = lane?.length
+    ? lane.map((p) => ({ ...p, v: p.v * clip.volume }))
+    : [{ t: 0, v: clip.volume, implicit: true }, { t: d, v: clip.volume, implicit: true }];
+  let fadeIn = clip.fadeIn ?? 0;
+  let fadeOut = clip.fadeOut ?? 0;
+  if (fadeIn + fadeOut > d && d > 0) [fadeIn, fadeOut] = [(fadeIn * d) / (fadeIn + fadeOut), (fadeOut * d) / (fadeIn + fadeOut)];
+  if (fadeIn > 0 || fadeOut > 0) {
+    const fade = (t) => (fadeIn > 0 ? clamp(t / fadeIn, 0, 1) : 1) * (fadeOut > 0 ? clamp((d - t) / fadeOut, 0, 1) : 1);
+    const times = [...new Set([0, fadeIn, d - fadeOut, d, ...points.map((p) => p.t)])].filter((t) => t >= 0 && t <= d).sort((a, b) => a - b);
+    points = times.map((t) => ({ t, v: valueAt(points, t) * fade(t) }));
+  }
+  return points;
+}
+
+const gainY = (v) => 6 + (1 - clamp(v, 0, 1)) * 88; // in % of the clip's height
+const gainText = (v) => `${Math.round(v * 100)} % · ${v <= 0.0005 ? "−∞" : (20 * Math.log10(v)).toFixed(1)} dB`;
+
+function drawGain(layer, clip, points, k, keys = layer.dataset.keys === "1") {
+  const width = clip.duration * k;
+  layer.style.width = `${width}px`;
+  const svg = layer.querySelector("svg");
+  svg.setAttribute("viewBox", `0 0 ${Math.max(1, width)} 100`);
+  const line = [{ t: 0, v: points[0].v }, ...points, { t: clip.duration, v: points.at(-1).v }];
+  svg.querySelector("polyline").setAttribute("points", line.map((p) => `${(p.t * k).toFixed(1)},${gainY(p.v).toFixed(1)}`).join(" "));
+  for (const old of layer.querySelectorAll(".key")) old.remove();
+  if (!keys) return;
+  points.forEach((p, i) => {
+    if (p.implicit) return;
+    const key = make("i", `key${gainPoint?.key === clip.key && gainPoint.i === i ? " on" : ""}`);
+    key.style.left = `${p.t * k}px`;
+    key.style.top = `${gainY(p.v)}%`;
+    layer.append(key);
+  });
+}
+
+function gainLayer(clip, k, keys = false) {
+  const layer = make("div", "gain");
+  layer.dataset.keys = keys ? "1" : "";
+  layer.innerHTML = '<svg preserveAspectRatio="none" aria-hidden="true"><polyline vector-effect="non-scaling-stroke" /></svg>';
+  drawGain(layer, clip, gainOf(clip), k, keys);
+  return layer;
+}
+
+/** What the pointer is on: a point, the line, or nothing. */
+function gainHit(e, clip, layer) {
+  const box = layer.getBoundingClientRect();
+  const k = scale();
+  const x = e.clientX - box.left;
+  const y = e.clientY - box.top;
+  const yOf = (v) => (gainY(v) / 100) * box.height;
+  const points = gainOf(clip);
+  const i = points.findIndex((p) => !p.implicit && Math.hypot(p.t * k - x, yOf(p.v) - y) <= 7);
+  if (i >= 0) return { points, i };
+  const t = clamp(x / k, 0, clip.duration);
+  if (x >= 0 && x <= box.width && Math.abs(yOf(valueAt(points, t)) - y) <= 6) return { points, t };
+  return null;
+}
+
+const sendGain = (clip, points) =>
+  edit({ type: "gain", key: clip.key, points: points.map(({ implicit, ...p }) => p) });
+
+function grabGain(e, clip, hit) {
+  e.preventDefault();
+  if (hit.i !== undefined && e.altKey) {
+    gainPoint = null;
+    return sendGain(clip, hit.points.filter((_, n) => n !== hit.i));
+  }
+  if (hit.i !== undefined) gainPoint = { key: clip.key, i: hit.i };
+  const layer = hit.layer;
+  gainDrag = { clip, layer, start: hit.points, points: hit.points, i: hit.i, t: hit.t, x: e.clientX, y: e.clientY, h: layer.getBoundingClientRect().height, moved: false };
+  drawGain(layer, clip, hit.points, scale());
+  say(`${clip.id} · ${gainText(valueAt(hit.points, hit.t ?? hit.points[hit.i].t))}`);
+}
+
+function gainTo(e) {
+  const g = gainDrag;
+  const dx = e.clientX - g.x;
+  const dy = e.clientY - g.y;
+  if (!g.moved && Math.hypot(dx, dy) < 3) return;
+  g.moved = true;
+  const k = scale();
+  const dv = -dy / (0.88 * g.h);
+  const points = g.start.map((p) => ({ ...p }));
+  if (g.i !== undefined) {
+    const p = points[g.i];
+    const before = points[g.i - 1]?.t ?? 0;
+    const after = points[g.i + 1]?.t ?? g.clip.duration;
+    p.t = clamp(toFrame(g.start[g.i].t + dx / k), before, after);
+    p.v = clamp(g.start[g.i].v + dv, 0, 1);
+    say(`${g.clip.id} · ${gainText(p.v)} · ${timecode(g.clip.start + p.t)}`);
+  } else {
+    // the segment under the press moves up or down: the points on each side of it
+    const a = points.findLastIndex((p) => p.t <= g.t);
+    const b = points.findIndex((p) => p.t > g.t);
+    for (const n of [a, b]) if (n >= 0) (points[n].v = clamp(g.start[n].v + dv, 0, 1)), delete points[n].implicit;
+    say(`${g.clip.id} · ${gainText(valueAt(points, g.t))}`);
+  }
+  g.points = points;
+  drawGain(g.layer, g.clip, points, k);
+}
+
+function gainDrop() {
+  const g = gainDrag;
+  gainDrag = null;
+  if (g.moved) return sendGain(g.clip, g.points.map((p) => ({ ...p, implicit: undefined })));
+  if (g.i !== undefined) return;
+  // a click on the line: a new point there, at the volume the line has
+  const t = toFrame(g.t);
+  const points = [...g.start.map(({ implicit, ...p }) => p), { t, v: valueAt(g.start, t) }].sort((a, b) => a.t - b.t);
+  gainPoint = { key: g.clip.key, i: points.findLastIndex((p) => p.t === t) };
+  sendGain(g.clip, points);
+}
+
+/** The Volume lane under a sound opened by a double-click: a bar (volume at the playhead, keyframe there), then the graph. */
+function gainRow(clip, k) {
+  const line = make("div", "row gain-row");
+  const lane = make("div", "lane");
+  const box = make("div", "gain-box");
+  box.style.left = `${clip.start * k}px`;
+  box.style.width = `${clip.duration * k}px`;
+  const head = make("div", "gain-head");
+  const prev = make("button", "gain-step");
+  prev.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg>';
+  prev.title = "Previous keyframe";
+  const diamond = make("button", "gain-diamond");
+  diamond.id = "gain-key";
+  diamond.innerHTML = '<i></i>';
+  const next = make("button", "gain-step");
+  next.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>';
+  next.title = "Next keyframe";
+  const field = make("input");
+  field.id = "gain-value";
+  field.type = "text";
+  field.spellcheck = false;
+  field.setAttribute("aria-label", "Volume at the playhead, in %");
+  head.append(make("b", "", "Volume"), prev, diamond, next, field, make("span", "", "%"));
+  const graph = make("div", "gain-graph");
+  for (const v of [1, 0.5, 0]) {
+    const rule = make("i", "gain-rule");
+    rule.style.top = `${gainY(v)}%`;
+    rule.dataset.label = v === 1 ? "100" : v === 0.5 ? "50" : "0";
+    graph.append(rule);
+  }
+  const layer = gainLayer(clip, k, true);
+  graph.append(layer);
+  box.append(head, graph);
+  lane.append(box);
+  line.append(make("div", "name"), lane);
+
+  const keys = () => gainOf(clip).filter((p) => !p.implicit);
+  const here = () => time - clip.start;
+  prev.onclick = () => {
+    const p = keys().filter((p) => p.t < here() - 1e-4).at(-1);
+    if (p) goTo(clip.start + p.t);
+  };
+  next.onclick = () => {
+    const p = keys().find((p) => p.t > here() + 1e-4);
+    if (p) goTo(clip.start + p.t);
+  };
+  diamond.onclick = () => {
+    const t = toFrame(here());
+    if (t < 0 || t > clip.duration + 1e-4) return say("Put the playhead on the clip first.", true);
+    const points = gainOf(clip);
+    const at = points.findIndex((p) => !p.implicit && Math.abs(p.t - t) < 0.5 / film.fps);
+    gainPoint = null;
+    if (at >= 0) return sendGain(clip, points.filter((_, n) => n !== at));
+    setGainAt(clip, t, valueAt(points, t));
+  };
+  field.onkeydown = (e) => {
+    if (e.key === "Escape") return (field.value = ""), field.blur();
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const v = Number(field.value.replace(",", ".").replace("%", "").trim());
+    if (!Number.isFinite(v)) return say("Type a volume from 0 to 100.", true);
+    const t = toFrame(here());
+    if (t < 0 || t > clip.duration + 1e-4) return say("Put the playhead on the clip first.", true);
+    field.blur();
+    setGainAt(clip, t, clamp(v / 100, 0, 1));
+  };
+  graph.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const hit = gainHit(e, clip, layer);
+    if (hit) return grabGain(e, clip, { ...hit, layer });
+    // anywhere else: a keyframe where the press is, at the volume of that height
+    e.preventDefault();
+    const rect = layer.getBoundingClientRect();
+    const t = toFrame(clamp((e.clientX - rect.left) / scale(), 0, clip.duration));
+    const v = clamp(1 - ((100 * (e.clientY - rect.top)) / rect.height - 6) / 88, 0, 1);
+    setGainAt(clip, t, Math.round(v * 100) / 100);
+  }, true);
+  graph.onpointermove = (e) => {
+    if (gainDrag) return;
+    const hit = gainHit(e, clip, layer);
+    graph.style.cursor = hit?.i !== undefined ? "move" : hit ? "ns-resize" : "copy";
+  };
+  return line;
+}
+
+/** A keyframe at t (from the clip's start), or a new volume for the one already there. */
+function setGainAt(clip, t, v) {
+  const points = gainOf(clip).map(({ implicit, ...p }) => p);
+  const at = points.findIndex((p) => Math.abs(p.t - t) < 0.5 / film.fps);
+  if (at >= 0) points[at] = { ...points[at], v };
+  else points.push({ t, v });
+  points.sort((a, b) => a.t - b.t);
+  gainPoint = { key: clip.key, i: points.findIndex((p) => Math.abs(p.t - t) < 0.5 / film.fps) };
+  say(`${clip.id} · keyframe at ${timecode(clip.start + t)} · ${gainText(v)}`);
+  sendGain(clip, points);
+}
+
+/** The Volume lane's bar follows the playhead: its volume there, and a full diamond on a keyframe. */
+function drawGainHead() {
+  const field = $("gain-value");
+  if (!field) return;
+  const clip = film.clips.find((c) => c.key === editing);
+  if (!clip) return;
+  const t = time - clip.start;
+  const inside = t >= -1e-4 && t <= clip.duration + 1e-4;
+  const points = gainOf(clip);
+  const on = inside && points.some((p) => !p.implicit && Math.abs(p.t - t) < 0.5 / film.fps);
+  $("gain-key").classList.toggle("on", on);
+  $("gain-key").title = !inside ? "Put the playhead on the clip" : on ? "Remove the keyframe at the playhead" : "Add a keyframe at the playhead";
+  field.disabled = !inside;
+  if (document.activeElement !== field) field.value = inside ? String(Math.round(valueAt(points, t) * 100)) : "";
+}
+
+function dropGainPoint() {
+  const clip = film.clips.find((c) => c.key === gainPoint?.key);
+  if (!clip || editing !== clip.key) return false;
+  const points = gainOf(clip);
+  if (!points[gainPoint.i] || points[gainPoint.i].implicit) return false;
+  sendGain(clip, points.filter((_, n) => n !== gainPoint.i));
+  gainPoint = null;
+  return true;
+}
+
 function drawBar(clip, k) {
   const bar = make("div", `bar ${clip.kind}`);
   bar.classList.toggle("on", selected.has(clip.key));
@@ -867,6 +1135,7 @@ function drawBar(clip, k) {
   bar.title = `${clip.id}\n${clip.src ?? ""}`;
   const wave = clip.kind === "audio" && waveOf(clip, k);
   if (wave) bar.append(wave);
+  if (clip.sound) bar.append(gainLayer(clip, k));
   place(bar, clip, k);
   const width = clip.duration * k;
   bar.classList.toggle("narrow", width < 44);
@@ -908,6 +1177,8 @@ function place(bar, clip, k) {
   for (const miss of bar.querySelectorAll(".miss")) miss.hidden = !!drag; // redrawn after the drag
   const wave = bar.querySelector(".wave"); // a trim uncovers or hides it, without moving it
   if (wave) wave.style.left = `${(drag?.grip ? Number(wave.dataset.start) - clip.start + head : head) * k}px`;
+  const gain = bar.querySelector(".gain");
+  if (gain) (gain.style.left = `${head * k}px`), (gain.hidden = !!drag?.grip);
 }
 
 /** The parts of a shot with no material: those the editor marked when the shot was stretched past it. */
@@ -946,6 +1217,7 @@ function drawTime() {
   $("playhead").style.left = `${NAMES + x}px`;
   if ($("head-mark")) $("head-mark").style.left = `${x}px`;
   $("timecode").textContent = timecode(time);
+  drawGainHead();
   $("frames").textContent = `${pad(Math.round(time * film.fps), 5)} (${film.fps} fps)`;
   const clip = clipAt(time);
   drawWhere();
@@ -1128,12 +1400,22 @@ function editClip(key) {
 addEventListener(
   "pointerdown",
   (e) => {
-    if (!editing || e.target.closest?.("#tl-menu") || e.target.closest?.(".bar")?.dataset.key === editing) return;
+    if (!editing || e.target.closest?.("#tl-menu, .gain-row")) return;
+    const bar = e.target.closest?.(".bar");
+    if (bar ? bar.dataset.key === editing : !e.target.closest?.("#rows")) return;
     editing = null;
+    gainPoint = null;
     if (film) drawTimeline();
   },
   true, // before the bar's own press, so another clip just moves
 );
+
+addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !editing || menuOwner || e.target.matches?.("input, textarea")) return;
+  editing = null;
+  gainPoint = null;
+  drawTimeline();
+});
 
 /** Nothing selected, nothing pointed at: the next message is about the whole video. */
 function letGo() {
@@ -1660,6 +1942,7 @@ addEventListener("pointermove", (e) => {
   if (workDrag) workTo(e);
   else if (scrubbing) scrub(e);
   else if (drag) dragTo(e);
+  else if (gainDrag) gainTo(e);
   else if (lasso) lassoTo(e);
   else if (resizing) {
     $("timeline").style.height = `${clamp(resizing.height + resizing.y - e.clientY, 160, innerHeight - 180)}px`;
@@ -1668,6 +1951,7 @@ addEventListener("pointermove", (e) => {
 });
 addEventListener("pointerup", () => {
   if (drag) drop();
+  if (gainDrag) gainDrop();
   endLasso();
   scrubbing = false;
   workDrag = null;
@@ -2403,7 +2687,7 @@ for (const edge of document.querySelectorAll(".ghost-edge"))
   });
 
 // Lanes of picture tracks, and where one sits in the sheet.
-const pictureLanes = () => [...document.querySelectorAll("#rows .row:not(.sound) .lane")];
+const pictureLanes = () => [...document.querySelectorAll("#rows .row:not(.sound, .gain-row) .lane")];
 function laneBox(lane) {
   if (!lane) return { top: 62, height: 50 };
   const r = lane.getBoundingClientRect();
@@ -2429,7 +2713,7 @@ function showHint(lane, clientX) {
   el.hidden = false;
 }
 const emptyLane = (e) =>
-  film && e.target.classList?.contains("lane") && !e.target.closest(".row.sound") && !drag && !ghost?.sent ? e.target : null;
+  film && e.target.classList?.contains("lane") && !e.target.closest(".row.sound, .gain-row") && !drag && !ghost?.sent ? e.target : null;
 $("rows").addEventListener("pointermove", (e) => {
   const lane = !e.buttons && !ghost?.open && emptyLane(e);
   lane ? showHint(lane, e.clientX) : hideHint();
@@ -2703,6 +2987,29 @@ function showVolume(keys, x, y) {
   range.focus();
 }
 
+/** Speed of sound clips: −100 is half speed, 0 normal, +100 five times faster. */
+function showSpeed(keys, x, y) {
+  const clips = film.clips.filter((c) => keys.includes(c.key) && c.kind === "audio" && !c.locked);
+  if (!clips.length) return;
+  const menu = $("tl-menu");
+  const box = make("label", "volume");
+  const value = make("b");
+  const rateOf = (s) => Math.round((s < 0 ? 2 : 5) ** (s / 100) * 100) / 100;
+  const range = Object.assign(make("input"), { type: "range", min: -100, max: 100, step: 1, value: Math.round((100 * Math.log(clips[0].rate || 1)) / Math.log((clips[0].rate || 1) < 1 ? 2 : 5)) });
+  const show = () => (value.textContent = `${range.value > 0 ? "+" : ""}${range.value} · ${rateOf(Number(range.value)).toFixed(2)}×`);
+  show();
+  range.oninput = show;
+  range.onchange = () => edit({ type: "speed", keys: clips.map((c) => c.key), rate: rateOf(Number(range.value)) });
+  range.ondblclick = () => ((range.value = 0), show(), range.onchange());
+  range.onkeydown = (e) => e.key === "Escape" || e.stopPropagation();
+  box.append(make("span", "", clips.length > 1 ? `Speed · ${clips.length} clips` : `Speed · ${clips[0].id}`), value, range);
+  menu.replaceChildren(box);
+  menu.hidden = false;
+  menu.style.left = `${Math.min(x, innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${Math.min(y, innerHeight - menu.offsetHeight - 8)}px`;
+  range.focus();
+}
+
 // Right-click on the tracks: one menu item, a new shot where the pointer is.
 $("scroll").addEventListener("contextmenu", (e) => {
   if (!film || e.target.closest("#new-ghost")) return;
@@ -2723,6 +3030,7 @@ $("scroll").addEventListener("contextmenu", (e) => {
       clip.kind !== "audio" && !clip.locked && ["Move up a layer", () => edit({ type: "layer", key: clip.key, dir: 1 })],
       clip.kind !== "audio" && !clip.locked && ["Move down a layer", () => edit({ type: "layer", key: clip.key, dir: -1 })],
       ["audio", "video"].includes(clip.kind) && ["Volume…", () => showVolume(keys, e.clientX, e.clientY)],
+      clip.kind === "audio" && !clip.locked && ["Speed…", () => showSpeed(keys, e.clientX, e.clientY)],
       ["Delete", () => edit({ type: "delete", keys }), "⌫", "danger"],
     ];
   } else {
@@ -2796,7 +3104,7 @@ $("total").onblur = () => {
 addEventListener("keydown", (e) => {
   // Pointing at something in the picture puts the cursor in the chat: while it is empty, Space over the picture is still the hand.
   if (e.key === " " && e.target.id === "chat-text" && !e.target.value && $("stage").matches(":hover")) e.target.blur();
-  else if (!film || !$("home").hidden || e.target.matches("textarea, #total, #view-zoom, #settings input:not([type=range]), #settings select")) return;
+  else if (!film || !$("home").hidden || e.target.matches("textarea, #total, #gain-value, #view-zoom, #settings input:not([type=range]), #settings select")) return;
   const key = e.key.toLowerCase();
   const step = e.shiftKey ? 1 : 1 / film.fps;
   const run = (work) => {
@@ -2831,6 +3139,7 @@ addEventListener("keydown", (e) => {
   else if (key === "escape" && drag) run(cancelDrag);
   else if (key === "escape" && lasso) run(() => endLasso(false));
   else if (key === "escape" && opened) run(closeShot);
+  else if ((key === "backspace" || key === "delete") && gainPoint && dropGainPoint()) e.preventDefault();
   else if ((key === "backspace" || key === "delete") && selected.size) run(() => edit({ type: "delete", keys: [...selected] }));
 });
 

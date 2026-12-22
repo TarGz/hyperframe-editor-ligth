@@ -476,6 +476,32 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.7; strok
 .bar.narrow { padding: 0; }
 .bar.audio { color: #e2fbf2; background: #3d8f7e; }
 .wave { position: absolute; top: 0; height: 100%; pointer-events: none; fill: currentColor; opacity: 0.5; }
+.row.gain-row { height: 118px; }
+.gain-box { position: absolute; top: 0; bottom: 0; display: flex; flex-direction: column; background: #1d2321; border: 1px solid #2f4a42; border-radius: 7px; overflow: hidden; }
+.gain-head { flex: none; display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; font-size: 12px; color: var(--dim); border-bottom: 1px solid #2a3532; white-space: nowrap; }
+.gain-head b { margin-right: 6px; font-weight: 600; color: var(--text); }
+.gain-head input { width: 46px; height: 22px; padding: 0 6px; font: inherit; font-variant-numeric: tabular-nums; text-align: right; color: var(--text); background: #151515; border: 1px solid #333; border-radius: 5px; }
+.gain-head input:focus { border-color: var(--yellow); outline: none; }
+.gain-head input:disabled { opacity: 0.4; }
+.gain-step { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; color: var(--dim); background: none; border: 0; border-radius: 5px; }
+.gain-step:hover { color: var(--text); background: #333; }
+.gain-step svg { width: 14px; height: 14px; stroke-width: 2; }
+.gain-diamond { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; background: none; border: 0; border-radius: 5px; }
+.gain-diamond:hover { background: #333; }
+.gain-diamond i { width: 9px; height: 9px; border: 1.5px solid var(--yellow); transform: rotate(45deg); }
+.gain-diamond.on i { background: var(--yellow); }
+.gain-graph { position: relative; flex: 1; }
+.gain-graph .gain { margin-left: 0; pointer-events: none; }
+.gain-graph .gain polyline { stroke: var(--yellow); stroke-width: 1.5; }
+.gain-rule { position: absolute; left: 0; right: 0; border-top: 1px dashed #2f4a42; }
+.gain-rule::after { content: attr(data-label); position: absolute; right: 4px; top: -7px; font-size: 9px; font-style: normal; color: #5f7a72; }
+.gain-graph .key { width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 0; transform: rotate(45deg); }
+.gain { position: absolute; top: 0; height: 100%; margin-left: -2px; pointer-events: none; }
+.bar.on.editing .gain { margin-left: -6px; }
+.gain svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.gain polyline { fill: none; stroke: rgb(255 255 255 / 45%); stroke-width: 1; }
+.gain .key { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; background: #1a1a1a; border: 2px solid var(--yellow); border-radius: 50%; box-sizing: border-box; }
+.gain .key.on { background: var(--yellow); }
 .bar.audio > :is(.chip, .label-text) { position: relative; }
 .bar.audio .label-text { padding: 2px 6px; border-radius: 5px; background: rgb(0 0 0 / 28%); }
 .bar.on { background: linear-gradient(#3763cf 62%, #234aa8 62%); border: solid var(--yellow); border-width: 2px; padding: 0 6px; z-index: 3; }
