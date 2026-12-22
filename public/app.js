@@ -3300,7 +3300,7 @@ function openMenu(owner, items, align = "left") {
     ...items.filter(Boolean).map((item) => {
       if (item === "-") return make("hr");
       if (typeof item === "string") return make("h5", "", item);
-      if (item.none) return make("p", "none", item.none);
+      if (item.none) return make("p", item.bad ? "none bad" : "none", item.none);
       const [label, act, { sub, icon, key, on, side } = {}] = item;
       const row = make("div", `item${on ? " on" : ""}`);
       const b = make("button");
@@ -3362,7 +3362,7 @@ $("project-btn").onclick = async () => {
     "-",
     ["All projects", goProjects, { icon: SVG.grid }],
     editorVersion && "-",
-    editorVersion && [`Check for updates`, () => checkNow(owner), { icon: SVG.export, sub: `HyperFrames Editor Light · v${editorVersion}` }],
+    editorVersion && [`Check for updates`, () => checkNow($("home").hidden ? $("app-version") : $("home-version")), { icon: SVG.export, sub: `HyperFrames Editor Light · v${editorVersion}` }],
   ]);
 };
 
@@ -3910,18 +3910,31 @@ const openUpdate = (owner) =>
     "right",
   );
 /** "Check for updates": asks GitHub now, then offers the update or says the editor is up to date. */
+// Its status shows in a small menu under the version button: checking, up to date, the update, or why it could not look.
 function checkNow(owner) {
-  const tell = (text, bad) => (!$("home").hidden ? sayHome(text, bad) : say(text, bad));
-  tell("Checking for updates…");
+  if (menuOwner === owner) return closeMenu();
+  const show = (line, bad) => {
+    closeMenu();
+    openMenu(owner, [`Editor v${editorVersion}`, { none: line, bad }], "right");
+  };
+  show("Checking for updates…");
   inOrder(async () => {
-    const r = await ask("/api/update-check", {});
+    let r;
+    try {
+      r = await ask("/api/update-check", {});
+    } catch (error) {
+      if (menuOwner === owner) show(error.message, true);
+      return;
+    }
     update = r.update;
     editorVersion = r.version;
     drawEditorVersion();
     drawUpdate();
-    if (r.problem) return tell(r.problem, true);
-    tell(update ? "" : `The editor is up to date: v${editorVersion}.`);
-    if (update) openUpdate(owner);
+    if (menuOwner !== owner) return; // closed meanwhile: the yellow Update button still says it
+    if (r.problem) return show(r.problem, true);
+    if (!update) return show("Up to date.");
+    closeMenu();
+    openUpdate(owner);
   });
 }
 $("home-version").onclick = () => checkNow($("home-version"));
