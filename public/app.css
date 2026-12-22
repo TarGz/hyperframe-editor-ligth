@@ -76,6 +76,10 @@ input[type="range"]:disabled { opacity: 0.4; cursor: default; }
 #nav-menu .save-version input:focus { border-color: var(--yellow); outline: none; }
 #nav-menu .save-version button { flex: none; height: 30px; padding: 0 12px; font-size: 13px; font-weight: 600; color: #1a1a1a; background: var(--yellow); border: 0; border-radius: 6px; }
 #nav-menu .save-version button:hover { background: #ffdc66; }
+#app-version { flex: none; margin-left: auto; height: 28px; padding: 0 9px; font-size: 12px; font-weight: 500; color: #8a8a8a; background: none; border: 1px solid #333; border-radius: 7px; font-variant-numeric: tabular-nums; }
+#app-version:hover { color: var(--text); border-color: #555; }
+#app-version:empty { display: none; }
+#app-version:not(:empty) ~ #update, #app-version:not(:empty) ~ #stale, #app-version:not(:empty) ~ #export { margin-left: 0; }
 #update { flex: none; margin-left: auto; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; font-size: 13px; font-weight: 600; color: var(--text); background: #2a2614; border: 1px solid rgb(247 204 60 / 55%); border-radius: 9px; }
 #update i { width: 8px; height: 8px; border-radius: 50%; background: var(--yellow); box-shadow: 0 0 0 3px rgb(247 204 60 / 22%); }
 #update:hover, #update[aria-expanded="true"] { background: #3a3318; }
@@ -698,7 +702,7 @@ input[type="range"]:disabled { opacity: 0.4; cursor: default; }
 #home-inner { max-width: 820px; margin: 0 auto; padding: 56px 24px; }
 #home header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
 #home h1 { font-size: 24px; font-weight: 600; }
-#home-version { margin-left: 8px; height: 26px; padding: 0 9px; vertical-align: 3px; font-size: 12px; font-weight: 500; color: #8a8a8a; background: none; border: 1px solid #333; border-radius: 7px; font-variant-numeric: tabular-nums; }
+#home-version { align-self: center; height: 28px; padding: 0 9px; font-size: 12px; font-weight: 500; color: #8a8a8a; background: none; border: 1px solid #333; border-radius: 7px; font-variant-numeric: tabular-nums; }
 #home-version:hover { color: var(--text); border-color: #555; }
 #home-version:empty { display: none; }
 #home-message { color: var(--dim); min-height: 20px; margin-bottom: 8px; }

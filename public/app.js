@@ -3881,6 +3881,10 @@ document.querySelectorAll('input[type="range"]').forEach(fillRange);
 
 let update = null;
 let editorVersion = ""; // this editor's own version, shown in the project menu and on the Projects page
+function drawEditorVersion() {
+  $("home-version").textContent = `Editor v${editorVersion}`;
+  $("app-version").textContent = `Editor v${editorVersion}`;
+}
 function drawUpdate() {
   $("update").hidden = !update;
   if (update) $("update-label").textContent = `Update · v${update.version}`;
@@ -3889,7 +3893,7 @@ ask("/api/update").then(
   (r) => {
     update = r.update;
     editorVersion = r.version;
-    $("home-version").textContent = `v${editorVersion} · Check for updates`;
+    drawEditorVersion();
     drawUpdate();
   },
   () => {},
@@ -3913,6 +3917,7 @@ function checkNow(owner) {
     const r = await ask("/api/update-check", {});
     update = r.update;
     editorVersion = r.version;
+    drawEditorVersion();
     drawUpdate();
     if (r.problem) return tell(r.problem, true);
     tell(update ? "" : `The editor is up to date: v${editorVersion}.`);
@@ -3920,6 +3925,7 @@ function checkNow(owner) {
   });
 }
 $("home-version").onclick = () => checkNow($("home-version"));
+$("app-version").onclick = () => checkNow($("app-version"));
 const installUpdate = () =>
   inOrder(async () => {
     $("update").disabled = true;

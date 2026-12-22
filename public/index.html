@@ -13,6 +13,7 @@
         <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>
       </button>
       <button id="version-btn" class="menu-btn" hidden aria-haspopup="menu" aria-expanded="false"><i></i><span id="version-label"></span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg></button>
+      <button id="app-version" title="Check for updates"></button>
       <button id="update" class="update-btn" hidden aria-haspopup="menu" aria-expanded="false"><i></i><span id="update-label">Update</span></button>
       <button id="stale" hidden title="The editor's code changed since the server started"><i></i><span>New version</span><b>Restart</b></button>
       <button id="export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" /></svg><span id="export-label">Export</span></button>
@@ -235,7 +236,7 @@
     <div id="nav-menu" role="menu" hidden></div>
     <section id="home" hidden>
       <div id="home-inner">
-        <header><h1>Projects <button id="home-version" title="Check for updates"></button></h1><div class="home-actions"><button id="home-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>Open a folder…</button><button id="nv-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>New video</button></div></header>
+        <header><h1>Projects</h1><div class="home-actions"><button id="home-version" title="Check for updates"></button><button id="home-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>Open a folder…</button><button id="nv-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>New video</button></div></header>
         <p id="home-message" role="status"></p>
         <ol id="projects"></ol>
       </div>
