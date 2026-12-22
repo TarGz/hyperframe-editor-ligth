@@ -24,8 +24,13 @@ HyperFrames itself needs no install: the editor runs the version each film asks 
 
 ## 2. Get the editor
 
-- First install: `git clone <the URL they gave> ~/hyperframe-editor-ligth`
-- Already there (an update): `git -C ~/hyperframe-editor-ligth pull`
+The editor goes in the folder where the person started you (your working directory), not in a folder you choose.
+Below, `EDITOR` stands for that folder's full path.
+
+- Empty folder (first install): `git clone <the URL they gave> .` It stays on the `main` branch: the editor's Update
+  button follows it.
+- The folder already holds the editor (an update): `git pull`
+- The folder holds other files: stop and ask the person to start you in an empty folder.
 
 There is nothing to build and no `npm install`: the editor has no dependencies.
 
@@ -35,14 +40,14 @@ give their GitHub account access, then try again.
 ## 3. Put a launcher on the Desktop
 
 ```bash
-chmod +x ~/hyperframe-editor-ligth/start.command
-ln -sf ~/hyperframe-editor-ligth/start.command ~/Desktop/"HyperFrames Editor.command"
+chmod +x "EDITOR/start.command"
+ln -sf "EDITOR/start.command" ~/Desktop/"HyperFrames Editor.command"
 ```
 
 ## 4. Start it
 
 ```bash
-~/hyperframe-editor-ligth/start.command
+"EDITOR/start.command"
 ```
 
 It starts the editor in the background on port 2871 and opens http://localhost:2871 in the browser.
@@ -57,5 +62,5 @@ else: `lsof -i :2871` shows what.
 Say only this, in their language:
 
 1. The editor is open in your browser. Next time, double-click **HyperFrames Editor** on your Desktop.
-2. Click **Open…** and choose the folder of a HyperFrames film (the one with `index.html`).
-3. To update it later, paste the same link to Claude and say "update".
+2. Click the menu at the top left, then **Open a folder…**, and choose the folder of a HyperFrames film (the one with `index.html`).
+3. Updates come by themselves: when a new version is out, a yellow **Update** button shows at the top right. Click it, then **Install the update and restart**.

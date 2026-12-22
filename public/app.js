@@ -3246,7 +3246,7 @@ async function showProjects() {
   if (playing) togglePlay();
   $("home").hidden = false;
   const { projects } = await ask("/api/projects");
-  if (!projects.length) sayHome("No project yet. Click “New video” to make one.");
+  if (!projects.length) sayHome("No project yet. “Open a folder…” opens the folder of a HyperFrames film (the one with index.html). “New video” makes one.");
   $("projects").replaceChildren(
     ...projects.map((p) => {
       const li = make("li");
@@ -3428,6 +3428,7 @@ function closeNv() {
 }
 
 $("nv-open").onclick = openNv;
+$("home-open").onclick = () => openProject();
 $("nv-back").addEventListener("pointerdown", (e) => {
   if (e.target === $("nv-back")) closeNv(); // a click beside the pop-in
 });
