@@ -216,7 +216,7 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
   draws the part that plays. While a file is dragged, `landingRow` shows its track: sounds with sounds, pictures with pictures.
 - With nothing selected, a message is about the whole video (`wide` in `public/app.js`): the default, and what a click on any empty
   part gives back (`letGo`). Moving the playhead or pausing points at that moment instead.
-- The message box takes files (paste, drop, paper clip): `chatFiles` in `public/app.js`, copied to `assets/ajouts/` on send and named to Claude
+- The message box and each task card's reply field take files (paste, drop, paper clip): `chatFiles` and `replyFiles` in `public/app.js`, copied to `assets/ajouts/` on send and named to Claude
   as `media`. Claude is told that a screenshot is only a reference.
 - Clicking in the picture aims at one element of the preview (`aim` in `public/app.js`). Its path, text and
   tag go to Claude with the message.
@@ -246,5 +246,10 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
 - Versions: the button next to the film's name (`#version-btn`, `drawVersion`/`openVersions` in `public/app.js`) shows "v3", "v3 · Edited"
   or "Not saved as a version"; its menu saves a named version (⌘S) and restores one. A version copies only index.html and
   `compositions/` (`photograph`), never `assets/`, to `<film>/.hyperframes/editor-light/versions/` (`saveVersion`, `restoreVersion` in `server.js`).
+  An export's file name carries the version: `<film>_v3_…` or `<film>_v3-edited_…`.
   A restore is one undo step and first keeps unsaved changes as a "Before restoring" version. Files are always written to disk at once: no "unsaved" state.
+- Updates: colleagues run a clone of `main`. Every hour the server fetches origin/main and reads its `version.js`
+  (`checkUpdate` in `server.js`); a higher VERSION shows "Update · vX" in the header, whose menu lists the CHANGELOG lines and
+  installs it (`git pull --ff-only`, then `restart`). Nothing is offered on another branch. Publishing = pushing to `main`
+  with a version bump; work in progress goes on branches.
 - Dev port is **2871**. Test on `~/Documents/HyperFrames-test/Nissan-FY26-copie`, never on the OneDrive original.

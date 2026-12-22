@@ -95,6 +95,7 @@ function take(next, { reload = false } = {}) {
     time = 0;
     zoom = 0;
     $("zoom").value = 0;
+    fillRange($("zoom"));
     sceneLength = {};
     selected.clear();
     wide = true;
@@ -1281,6 +1282,7 @@ function showRange() {
   aim = null;
   zoom = 0;
   $("zoom").value = 0;
+  fillRange($("zoom"));
   seek(time);
   drawShotTab();
   drawTimeline();
@@ -1966,6 +1968,7 @@ function zoomTo(value, anchorX) {
   const t = (view.scrollLeft + x - NAMES) / before;
   zoom = clamp(value, 0, 1);
   $("zoom").value = zoom;
+  fillRange($("zoom"));
   drawTimeline();
   view.scrollLeft = NAMES + t * scale() - x;
 }
@@ -2143,25 +2146,87 @@ function drawTask(task) {
     const reply = make("input");
     reply.placeholder = task.status === "needs" ? "Answer Claude…" : "Ask a follow-up…";
     reply.dataset.reply = task.id;
+    // Files go with the answer too: pasted, dropped on the card's field, or chosen with the paper clip.
+    const files = replyFiles.get(task.id) ?? [];
+    const media = make("ul", "reply-media");
+    const drawMedia = () => {
+      media.replaceChildren(...fileThumbs(files, drawMedia));
+      if (!files.length) replyFiles.delete(task.id);
+    };
+    const addFiles = (list) => {
+      files.push(...list.map((file) => ({ file, url: URL.createObjectURL(file) })));
+      replyFiles.set(task.id, files);
+      drawMedia();
+      reply.focus();
+    };
+    drawMedia();
     reply.onkeydown = (e) => {
       e.stopPropagation();
-      if (e.key !== "Enter" || e.isComposing || !reply.value.trim()) return;
+      if (e.key !== "Enter" || e.isComposing) return;
+      if (!reply.value.trim()) return files.length ? say("Write what to do with these files, then send.", true) : undefined;
       const text = reply.value;
+      const sent = files.splice(0);
       reply.value = "";
       replies.delete(task.id);
+      replyFiles.delete(task.id);
+      drawMedia();
       inOrder(async () => {
-        chat = (await ask("/api/chat", { ...where(), key: task.key, whole: task.about === "Whole video" && isWhole(), text, task: task.id })).chat;
+        try {
+          if (sent.length) say("Adding the files…");
+          const paths = await uploadAll(sent);
+          if (sent.length) say("");
+          chat = (await ask("/api/chat", { ...where(), key: task.key, whole: task.about === "Whole video" && isWhole(), text, task: task.id, media: paths })).chat;
+        } catch (error) {
+          replies.set(task.id, replies.get(task.id) || text); // nothing typed or attached is lost
+          replyFiles.set(task.id, [...sent, ...(replyFiles.get(task.id) ?? [])]);
+          drawChat();
+          throw error;
+        }
+        for (const f of sent) URL.revokeObjectURL(f.url);
         drawChat();
       });
     };
     reply.oninput = () => replies.set(task.id, reply.value);
-    actions.prepend(reply);
+    reply.addEventListener("paste", (e) => {
+      const pasted = pastedFiles(e);
+      if (!pasted.length) return;
+      e.preventDefault();
+      addFiles(pasted);
+    });
+    const picker = Object.assign(make("input"), { type: "file", multiple: true, hidden: true });
+    picker.onchange = () => (addFiles([...picker.files]), (picker.value = ""));
+    const clip = make("button", "reply-attach");
+    clip.title = "Attach images, videos or sounds";
+    clip.setAttribute("aria-label", "Attach files");
+    clip.innerHTML = $("chat-attach").innerHTML;
+    clip.onclick = () => picker.click();
+    const field = make("div", "reply-field");
+    field.append(reply, clip, picker);
+    for (const type of ["dragenter", "dragover"])
+      field.addEventListener(type, (e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = "copy";
+        field.classList.add("over");
+      });
+    field.addEventListener("dragleave", (e) => field.contains(e.relatedTarget) || field.classList.remove("over"));
+    field.addEventListener("drop", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      field.classList.remove("over");
+      addFiles([...e.dataTransfer.files]);
+    });
+    actions.prepend(field);
+    body.append(media);
   }
   if (actions.children.length) body.append(actions);
   li.append(body);
   return li;
 }
 const replies = new Map(); // what was typed in each card, kept across redraws
+const replyFiles = new Map(); // the files attached in each card, kept across redraws: { file, url }
 
 /** A short bip, for a Claude that has finished while the person is in another window. */
 let sound = null;
@@ -3000,7 +3065,7 @@ function showSpeed(keys, x, y) {
   show();
   range.oninput = show;
   range.onchange = () => edit({ type: "speed", keys: clips.map((c) => c.key), rate: rateOf(Number(range.value)) });
-  range.ondblclick = () => ((range.value = 0), show(), range.onchange());
+  range.ondblclick = () => ((range.value = 0), fillRange(range), show(), range.onchange());
   range.onkeydown = (e) => e.key === "Escape" || e.stopPropagation();
   box.append(make("span", "", clips.length > 1 ? `Speed · ${clips.length} clips` : `Speed · ${clips[0].id}`), value, range);
   menu.replaceChildren(box);
@@ -3791,6 +3856,56 @@ function drawAll() {
   drawTimeline();
 }
 
+// ---- sliders ----
+// The yellow part of a slider: from its start to the ear, or from 0 when the slider goes below it (Speed).
+
+function fillRange(range) {
+  const min = Number(range.min || 0);
+  const max = Number(range.max || 100);
+  const at = (v) => `${(100 * (clamp(v, min, max) - min)) / (max - min || 1)}%`;
+  const value = Number(range.value);
+  const zero = min < 0 && max > 0 ? 0 : min;
+  range.style.setProperty("--from", at(Math.min(zero, value)));
+  range.style.setProperty("--to", at(Math.max(zero, value)));
+}
+addEventListener("input", (e) => e.target.matches?.('input[type="range"]') && fillRange(e.target), true);
+new MutationObserver(() => document.querySelectorAll('input[type="range"]').forEach(fillRange)).observe(document.body, { childList: true, subtree: true });
+document.querySelectorAll('input[type="range"]').forEach(fillRange);
+
+// ---- updates ----
+// The server compares this editor with the main branch on GitHub. A newer version shows a button in the header:
+// its menu lists what changed and installs it (git pull, then a restart).
+
+let update = null;
+function drawUpdate() {
+  $("update").hidden = !update;
+  if (update) $("update-label").textContent = `Update · v${update.version}`;
+}
+ask("/api/update").then((r) => ((update = r.update), drawUpdate()), () => {});
+$("update").onclick = () =>
+  openMenu(
+    $("update"),
+    [
+      ...update.changes.flatMap((c) => [`v${c.version} · ${c.date}`, ...c.changes.map((line) => ({ none: line }))]),
+      "-",
+      ["Install the update and restart", installUpdate, { icon: SVG.export }],
+    ],
+    "right",
+  );
+const installUpdate = () =>
+  inOrder(async () => {
+    $("update").disabled = true;
+    $("update-label").textContent = "Updating…";
+    try {
+      await ask("/api/update", {});
+      restarting = true;
+    } catch (error) {
+      $("update").disabled = false;
+      drawUpdate();
+      throw error;
+    }
+  });
+
 // ---- versions ----
 
 const shortTime = (ms) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -3888,6 +4003,7 @@ events.onerror = () => say("The server is not answering.", true);
 events.onmessage = ({ data }) => {
   const news = JSON.parse(data);
   if (news.type === "stale") $("stale").hidden = false;
+  else if (news.type === "update") (update = news.update), drawUpdate();
   else if (news.type === "chat") {
     chat = news.chat;
     drawChat();

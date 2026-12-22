@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { runTurn } from "./lib/claude.js";
 import { editFilm, publicFilm, readFilm } from "./lib/film.js";
 import { readSettings, writeSetting } from "./lib/settings.js";
+import { VERSION } from "./version.js";
 import { DEFAULTS as TR_DEFAULTS, KINDS as TR_KINDS, transitionFile, writeParams } from "./lib/transitions.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -73,6 +74,49 @@ function restart() {
     process.exit(0);
   }, 150);
   return { ok: true };
+}
+
+// ---- updates ----
+// The editor updates from the main branch on GitHub: when origin/main's version.js has a higher VERSION, the page
+// offers the update. It is a git pull, then a restart. On another branch (someone works on the code) nothing is offered.
+
+const git = (args) =>
+  new Promise((done, failed) =>
+    execFile("git", args, { cwd: HERE, env: { ...ENV, GIT_TERMINAL_PROMPT: "0" }, timeout: 60000 }, (error, out, err) =>
+      error ? failed(new Error(String(err || error.message).trim().split("\n").at(-1))) : done(out),
+    ),
+  );
+const higher = (a, b) => {
+  const [x, y] = [a, b].map((v) => String(v).split(".").map(Number));
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+};
+
+let update = null; // { version, changes: [{ version, date, changes }] }
+async function checkUpdate() {
+  try {
+    if ((await git(["rev-parse", "--abbrev-ref", "HEAD"])).trim() !== "main") return;
+    await git(["fetch", "--quiet", "origin", "main"]);
+    const text = await git(["show", "origin/main:version.js"]);
+    const next = await import(`data:text/javascript,${encodeURIComponent(text)}`);
+    if (!higher(next.VERSION, VERSION) || update?.version === next.VERSION) return;
+    update = { version: next.VERSION, changes: (next.CHANGELOG ?? []).filter((c) => higher(c.version, VERSION)) };
+    tell("update", { update });
+  } catch {
+    // No network, no access to GitHub: no update offered, the editor works as it is.
+  }
+}
+setTimeout(checkUpdate, 3000);
+setInterval(checkUpdate, 60 * 60 * 1000).unref();
+
+async function applyUpdate() {
+  if (!update) throw new Error("No update to install.");
+  if (film?.turns.size) throw new Error("Claude is working: wait, or stop it first.");
+  if (exporting) throw new Error("An export is running: wait for it to finish.");
+  if ((await git(["status", "--porcelain", "--untracked-files=no"])).trim())
+    throw new Error("The editor's code was changed on this Mac, so the update cannot run. Ask Julien.");
+  await git(["pull", "--ff-only", "--quiet", "origin", "main"]);
+  return restart();
 }
 
 const indexOf = (dir) => join(dir, "index.html");
@@ -1194,7 +1238,10 @@ function startExport({ from = 0, to = null, size = 1080, label = "film", format 
   const now = new Date();
   const two = (n) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}_${two(now.getHours())}-${two(now.getMinutes())}-${two(now.getSeconds())}`;
-  const output = join(place, `${basename(target.dir)}_${part}_${SIZES[size]}_${stamp}.${format}`);
+  // the version the film comes from, "-edited" when it changed since; nothing before the first version
+  const v = target.versions?.current;
+  const version = v ? `_v${v}${target === film && edited() ? "-edited" : ""}` : "";
+  const output = join(place, `${basename(target.dir)}${version}_${part}_${SIZES[size]}_${stamp}.${format}`);
 
   // HyperFrames has no 720p: the film is exported at its own size, then reduced.
   const short = Math.min(width, height);
@@ -1467,6 +1514,8 @@ const API = {
   },
   "POST /api/task-delete": (body) => (needFilm(), deleteTask(body)),
   "POST /api/restart": () => restart(),
+  "GET /api/update": () => ({ version: VERSION, update }),
+  "POST /api/update": () => applyUpdate(),
   "POST /api/task-pause": (body) => holdTask(true, body),
   "POST /api/transition": async (op) => (await takeIndex(), setTransition(op)),
   "POST /api/transition-remove": async (op) => (await takeIndex(), removeTransition(op)),
