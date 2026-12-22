@@ -698,6 +698,7 @@ input[type="range"]:disabled { opacity: 0.4; cursor: default; }
 #home-inner { max-width: 820px; margin: 0 auto; padding: 56px 24px; }
 #home header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
 #home h1 { font-size: 24px; font-weight: 600; }
+#home-version { margin-left: 8px; font-size: 13px; font-weight: 500; color: #6f6f6f; font-variant-numeric: tabular-nums; }
 #home-message { color: var(--dim); min-height: 20px; margin-bottom: 8px; }
 #home-message.bad { color: var(--warn); }
 #projects { list-style: none; padding: 0; display: grid; gap: 6px; }

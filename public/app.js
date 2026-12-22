@@ -3361,6 +3361,8 @@ $("project-btn").onclick = async () => {
     ...(others.length ? others.map((p) => [p.name, () => openProject(p.dir), { icon: SVG.film, sub: p.at ? shortDate(p.at) : "", on: app.open && p.dir === app.dir }]) : [{ none: "No project yet." }]),
     "-",
     ["All projects", goProjects, { icon: SVG.grid }],
+    editorVersion && "-",
+    editorVersion && { none: `HyperFrames Editor Light · v${editorVersion}` },
   ]);
 };
 
@@ -3878,11 +3880,20 @@ document.querySelectorAll('input[type="range"]').forEach(fillRange);
 // its menu lists what changed and installs it (git pull, then a restart).
 
 let update = null;
+let editorVersion = ""; // this editor's own version, shown in the project menu and on the Projects page
 function drawUpdate() {
   $("update").hidden = !update;
   if (update) $("update-label").textContent = `Update · v${update.version}`;
 }
-ask("/api/update").then((r) => ((update = r.update), drawUpdate()), () => {});
+ask("/api/update").then(
+  (r) => {
+    update = r.update;
+    editorVersion = r.version;
+    $("home-version").textContent = `v${editorVersion}`;
+    drawUpdate();
+  },
+  () => {},
+);
 $("update").onclick = () =>
   openMenu(
     $("update"),
