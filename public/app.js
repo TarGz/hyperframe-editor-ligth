@@ -3362,7 +3362,7 @@ $("project-btn").onclick = async () => {
     "-",
     ["All projects", goProjects, { icon: SVG.grid }],
     editorVersion && "-",
-    editorVersion && { none: `HyperFrames Editor Light · v${editorVersion}` },
+    editorVersion && [`Check for updates`, () => checkNow(owner), { icon: SVG.export, sub: `HyperFrames Editor Light · v${editorVersion}` }],
   ]);
 };
 
@@ -3889,14 +3889,15 @@ ask("/api/update").then(
   (r) => {
     update = r.update;
     editorVersion = r.version;
-    $("home-version").textContent = `v${editorVersion}`;
+    $("home-version").textContent = `v${editorVersion} · Check for updates`;
     drawUpdate();
   },
   () => {},
 );
-$("update").onclick = () =>
+$("update").onclick = () => openUpdate($("update"));
+const openUpdate = (owner) =>
   openMenu(
-    $("update"),
+    owner,
     [
       ...update.changes.flatMap((c) => [`v${c.version} · ${c.date}`, ...c.changes.map((line) => ({ none: line }))]),
       "-",
@@ -3904,6 +3905,21 @@ $("update").onclick = () =>
     ],
     "right",
   );
+/** "Check for updates": asks GitHub now, then offers the update or says the editor is up to date. */
+function checkNow(owner) {
+  const tell = (text, bad) => (!$("home").hidden ? sayHome(text, bad) : say(text, bad));
+  tell("Checking for updates…");
+  inOrder(async () => {
+    const r = await ask("/api/update-check", {});
+    update = r.update;
+    editorVersion = r.version;
+    drawUpdate();
+    if (r.problem) return tell(r.problem, true);
+    tell(update ? "" : `The editor is up to date: v${editorVersion}.`);
+    if (update) openUpdate(owner);
+  });
+}
+$("home-version").onclick = () => checkNow($("home-version"));
 const installUpdate = () =>
   inOrder(async () => {
     $("update").disabled = true;

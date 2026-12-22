@@ -93,17 +93,21 @@ const higher = (a, b) => {
 };
 
 let update = null; // { version, changes: [{ version, date, changes }] }
+/** Looks at main on GitHub. Gives null when it could look, else why it could not. */
 async function checkUpdate() {
   try {
-    if ((await git(["rev-parse", "--abbrev-ref", "HEAD"])).trim() !== "main") return;
+    const branch = (await git(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+    if (branch !== "main") return `This editor is on the branch “${branch}”: updates come only on main.`;
     await git(["fetch", "--quiet", "origin", "main"]);
     const text = await git(["show", "origin/main:version.js"]);
     const next = await import(`data:text/javascript,${encodeURIComponent(text)}`);
-    if (!higher(next.VERSION, VERSION) || update?.version === next.VERSION) return;
+    if (!higher(next.VERSION, VERSION) || update?.version === next.VERSION) return null;
     update = { version: next.VERSION, changes: (next.CHANGELOG ?? []).filter((c) => higher(c.version, VERSION)) };
     tell("update", { update });
-  } catch {
+    return null;
+  } catch (error) {
     // No network, no access to GitHub: no update offered, the editor works as it is.
+    return `GitHub could not be reached: ${error.message}`;
   }
 }
 setTimeout(checkUpdate, 3000);
@@ -1516,6 +1520,10 @@ const API = {
   "POST /api/restart": () => restart(),
   "GET /api/update": () => ({ version: VERSION, update }),
   "POST /api/update": () => applyUpdate(),
+  "POST /api/update-check": async () => {
+    const problem = await checkUpdate();
+    return { version: VERSION, update, problem };
+  },
   "POST /api/task-pause": (body) => holdTask(true, body),
   "POST /api/transition": async (op) => (await takeIndex(), setTransition(op)),
   "POST /api/transition-remove": async (op) => (await takeIndex(), removeTransition(op)),
