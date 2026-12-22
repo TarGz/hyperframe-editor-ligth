@@ -313,9 +313,13 @@ input[type="range"]:disabled { opacity: 0.4; cursor: default; }
 .task-actions .stop { color: #fff; background: #8f3a33; border-color: #8f3a33; }
 .task-actions .stop:hover { background: #a8453c; }
 .task-actions .go { color: #1a1a1a; font-weight: 600; background: var(--yellow); border-color: var(--yellow); }
-#ask { flex: none; display: grid; gap: 6px; padding: 10px 12px 12px; border-top: 1px solid #262626; }
+#ask { flex: none; display: grid; gap: 10px; padding: 14px 12px 14px; background: #202020; border-top: 1px solid var(--edge); box-shadow: 0 -10px 24px rgb(0 0 0 / 35%); }
+#ask-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+#ask-head b { flex: none; font-size: 14px; font-weight: 600; color: var(--text); }
+#ask-context { flex: 0 1 auto; min-width: 0; margin-left: auto; display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px 0 8px; background: rgb(247 204 60 / 10%); border: 1px solid rgb(247 204 60 / 35%); border-radius: 12px; }
+#ask-context small { flex: none; font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim); }
 #ask-row { position: relative; }
-#ask #chat-text { display: block; min-height: 44px; max-height: 160px; padding: 10px 112px 10px 12px; border-radius: 10px; resize: none; field-sizing: content; }
+#ask #chat-text { display: block; min-height: 96px; max-height: 260px; padding: 12px 12px 46px; font-size: 14px; line-height: 1.45; background: var(--field); border: 1px solid #3a3a3a; border-radius: 12px; resize: none; field-sizing: content; }
 #ask #chat-text:focus, #ask.over #chat-text { border-color: var(--yellow); outline: none; }
 #chat-send { position: absolute; right: 7px; bottom: 7px; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; color: #1a1a1a; background: var(--yellow); border: 0; border-radius: 8px; }
 #chat-send:hover { background: #ffdc66; }
@@ -332,7 +336,7 @@ input[type="range"]:disabled { opacity: 0.4; cursor: default; }
 .spinner { display: none; flex: none; width: 14px; height: 14px; border: 2px solid #4a4a4a; border-top-color: var(--yellow); border-radius: 50%; animation: turn 0.9s linear infinite; }
 .claude .spinner { display: block; }
 @keyframes turn { to { transform: rotate(360deg); } }
-#chat-where { font-size: 12px; color: var(--yellow); font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#chat-where { min-width: 0; font-size: 12px; font-weight: 600; color: var(--yellow); font-variant-numeric: tabular-nums; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 /* picture */
 #viewer { background: var(--panel); display: flex; flex-direction: column; min-width: 0; min-height: 0; }

@@ -2009,11 +2009,11 @@ function drawWhere() {
   let where;
   let ask;
   if (aim) {
-    where = `Selected: ${aim.label} in ${owner.id.toUpperCase()}`;
+    where = `${aim.label} in ${owner.id.toUpperCase()}`;
     ask = `Ask to change ${aim.label} in ${owner.id.toUpperCase()}…`;
   } else if (names.length) {
     const shots = names.length > 3 ? `${names.length} shots` : names.join(", ");
-    where = `Selected: ${shots}`;
+    where = shots;
     ask = `Ask to change ${shots}…`;
   } else if (wide) {
     where = opened ? `Whole shot ${openedClip().id.toUpperCase()}` : "Whole video";
