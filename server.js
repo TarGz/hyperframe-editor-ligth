@@ -229,6 +229,8 @@ function openFilm(dir) {
   readFilmIn(dir);
   closeFilm();
   film = { dir, turns: new Map(), chat: readChat(dir), version: hyperframesVersion(dir), undo: [], redo: [], added: new Set(), backedUp: false, openedAt: Date.now() };
+  film.versions = readVersions(dir);
+  film.base = film.versions.current ? versionFiles(dir, film.versions.current) : null;
   film.watcher = watchFilm(film);
   startPreview(film);
   const projects = [{ dir, at: Date.now() }, ...recentProjects().filter((p) => p.dir !== dir)];
@@ -290,6 +292,7 @@ function state() {
     exporting: progress,
     exported,
     chat: publicChat(film.chat),
+    versions: publicVersions(),
   };
 }
 
@@ -401,6 +404,82 @@ function travel(from, to, side) {
   note(film, side);
   return state();
 }
+
+// ---- versions ----
+
+// A version is a copy of the film's text files (index.html and compositions/), never of assets/: they stay where they are.
+// Each one is one JSON file in <film>/.hyperframes/editor-light/versions/, listed in index.json.
+const versionsFolder = (dir) => join(ownFolder(dir), "versions");
+
+function readVersions(dir) {
+  try {
+    return JSON.parse(readFileSync(join(versionsFolder(dir), "index.json"), "utf8"));
+  } catch {
+    return { current: null, list: [] };
+  }
+}
+
+function versionFiles(dir, n) {
+  try {
+    return new Map(Object.entries(JSON.parse(readFileSync(join(versionsFolder(dir), `v${n}.json`), "utf8")).files));
+  } catch {
+    return null;
+  }
+}
+
+/** The film's text files as they are now, without the ones that do not exist. */
+function textsNow() {
+  const files = photograph(film.dir);
+  for (const [name, text] of files) if (text === null) files.delete(name);
+  return files;
+}
+
+/** True when the files differ from the version they come from, or when no version was ever saved. */
+const edited = (now = textsNow()) => !film.base || differences(film.base, now).length > 0;
+
+function saveVersion(name) {
+  const files = textsNow();
+  const { list } = film.versions;
+  const n = (list.at(-1)?.n ?? 0) + 1;
+  const at = Date.now();
+  const clean = String(name ?? "").trim().slice(0, 80) || `Version ${n}`;
+  const changed = film.base ? differences(film.base, files).length : files.size;
+  mkdirSync(versionsFolder(film.dir), { recursive: true });
+  writeFileSync(join(versionsFolder(film.dir), `v${n}.json`), JSON.stringify({ n, name: clean, at, files: Object.fromEntries(files) }));
+  list.push({ n, name: clean, at, changed });
+  film.versions.current = n;
+  film.base = files;
+  writeFileSync(join(versionsFolder(film.dir), "index.json"), JSON.stringify(film.versions, null, 2));
+}
+
+/** Puts a version's files back, as one undo step. Unsaved changes are first kept as a version of their own. */
+function restoreVersion(n) {
+  const target = versionFiles(film.dir, n);
+  if (!target) throw new Error(`Version ${n} cannot be read.`);
+  const now = textsNow();
+  if (edited(now)) saveVersion(`Before restoring v${n}`);
+  const step = differences(now, target);
+  for (const f of step) {
+    byHand(f.name);
+    if (f.name === "index.html") write(f.after);
+    else if (f.after === null) rmSync(join(film.dir, f.name), { force: true });
+    else {
+      mkdirSync(dirname(join(film.dir, f.name)), { recursive: true });
+      writeFileSync(join(film.dir, f.name), f.after);
+    }
+  }
+  if (step.length) {
+    film.undo.push(step);
+    film.redo = [];
+    note(film, `version v${n} restored: ${step.map((f) => f.name).join(", ")}`);
+  }
+  film.versions.current = n;
+  film.base = target;
+  writeFileSync(join(versionsFolder(film.dir), "index.json"), JSON.stringify(film.versions, null, 2));
+  return state();
+}
+
+const publicVersions = () => ({ current: film.versions.current, edited: edited(), list: [...film.versions.list].reverse() });
 
 // ---- Claude ----
 
@@ -531,7 +610,7 @@ function contextOf({ time = 0, key = null, selected = [], newShot = null, newLen
     lines.push(`The person asked for a NEW shot: create it and mount it at ${newShot.toFixed(3)} s${newLength ? `, lasting ${newLength.toFixed(3)} s` : ""}.`);
   if (media.length) {
     const shown = media.slice(0, 150).join(", ") + (media.length > 150 ? `, and ${media.length - 150} more in assets/` : "");
-    lines.push(`Media the person gave for it, already in the film: ${shown}. Use them.`);
+    lines.push(`Media the person gave for it, already in the film: ${shown}. Look at each one before you start. A screenshot only shows what the person means: put it in the film only if they ask. Use the others as the request says.`);
   }
   if (links.length) lines.push(`Links the person gave for it: ${links.join(" ")}. Read them; download what the shot needs into assets/.`);
   const changes = since ? film.chat.changes.filter((c) => c.at > since).map((c) => c.text) : [];
@@ -1198,8 +1277,12 @@ function startExport({ from = 0, to = null, size = 1080, label = "film", format 
       const number = /(?:^|\/)frame_(\d{6})\.\w+$/.exec(name)?.[1];
       if (number) drawn.add(Number(number));
     }
-    if (!drawn.size) return;
     progress.perShot = true;
+    if (!drawn.size) {
+      // Recent HyperFrames send the frames straight to the encoder, in order, without files: the count says how far it is.
+      for (const shot of shots) shot.done = Math.max(shot.done, Math.min(Math.max(progress.done - shot.from, 0), shot.to - shot.from));
+      return;
+    }
     for (const shot of shots) {
       let done = 0;
       for (let n = shot.from; n < shot.to; n++) if (drawn.has(n)) done++;
@@ -1363,6 +1446,8 @@ const API = {
     await takeFiles([readFilmIn(film.dir).clips.find((c) => c.key === change.key)?.src]);
     return changeSettings(change);
   },
+  "POST /api/version-save": ({ name }) => (needFilm(), saveVersion(name), state()),
+  "POST /api/version-restore": async ({ n }) => (needFilm(), await takeHand(), restoreVersion(n)),
   "POST /api/undo": async () => (needFilm(), await takeFiles((film.undo.at(-1) ?? []).map((f) => f.name)), travel(film.undo, film.redo, "undo")),
   "POST /api/redo": async () => (needFilm(), await takeFiles((film.redo.at(-1) ?? []).map((f) => f.name)), travel(film.redo, film.undo, "redo")),
   "POST /api/export": async (wanted) => (needFilm(), await takeHand(), startExport(wanted), { exporting: progress }),

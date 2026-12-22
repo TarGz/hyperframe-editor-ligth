@@ -195,7 +195,9 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
   its reply with "TIMING: …": the editor puts the same task back in line with the `index.html` lock.
 - An edit stops only the Claude that holds what it touches (`takeIndex`, `takeFiles`); an export and "Take control" stop them all. One undo step covers
   the text files a turn changed, without what others wrote meanwhile; files added to `assets/` stay.
-- Opening a shot (double-click) keeps the whole film loaded and limits playback, scrubbing and the
+- A double-click on a clip opens it for trim and slip (`editing` in `public/app.js`): its ears trim it, its middle slides its
+  content, its whole material shows dashed; a press elsewhere ends it. Without it, a drag moves the clip.
+- Opening a shot (right-click → Open shot) keeps the whole film loaded and limits playback, scrubbing and the
   timeline to that shot (`range()` in `public/app.js`). Claude then targets that shot.
 - Each opened shot has a tab above the timeline, next to "Film", as in After Effects.
 - The interface is in English (the user asked for it). The "Settings" panel (right of the picture, on an opened shot) shows the variables the shot's file declares in
@@ -214,6 +216,8 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
   draws the part that plays. While a file is dragged, `landingRow` shows its track: sounds with sounds, pictures with pictures.
 - With nothing selected, a message is about the whole video (`wide` in `public/app.js`): the default, and what a click on any empty
   part gives back (`letGo`). Moving the playhead or pausing points at that moment instead.
+- The message box takes files (paste, drop, paper clip): `chatFiles` in `public/app.js`, copied to `assets/ajouts/` on send and named to Claude
+  as `media`. Claude is told that a screenshot is only a reference.
 - Clicking in the picture aims at one element of the preview (`aim` in `public/app.js`). Its path, text and
   tag go to Claude with the message.
 - "New video" (projects page and project menu) opens a pop-in over the current screen; closing it changes nothing. It makes an empty HyperFrames project in a folder chosen in the Finder (`newVideo` in `server.js`),
@@ -232,4 +236,8 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
   The project menu uses `openMenu` in `public/app.js` (`#nav-menu`).
 - A bar of icons left of the panel (`#rail`): Agent (the panel beside it) and Media (the drawer). Agent's badge counts the
   tasks that need the person, in yellow. Media has no badge: its count is in the drawer's tabs.
+- Versions: the button next to the film's name (`#version-btn`, `drawVersion`/`openVersions` in `public/app.js`) shows "v3", "v3 · Edited"
+  or "Not saved as a version"; its menu saves a named version (⌘S) and restores one. A version copies only index.html and
+  `compositions/` (`photograph`), never `assets/`, to `<film>/.hyperframes/editor-light/versions/` (`saveVersion`, `restoreVersion` in `server.js`).
+  A restore is one undo step and first keeps unsaved changes as a "Before restoring" version. Files are always written to disk at once: no "unsaved" state.
 - Dev port is **2871**. Test on `~/Documents/HyperFrames-test/Nissan-FY26-copie`, never on the OneDrive original.

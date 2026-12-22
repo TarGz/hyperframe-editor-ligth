@@ -199,7 +199,7 @@ function readSceneLengths() {
   }
 }
 
-const PLACE = ["position", "left", "top", "width", "height"];
+const PLACE = ["position", "left", "top", "width", "height", "z-index"];
 const styleOf = (text) => {
   const { style } = document.createElement("i");
   style.cssText = text;
@@ -251,6 +251,31 @@ function patchPreview(before, after) {
     if (resume) player.play();
   }
   return true;
+}
+
+/** During a slip, the picture shows the frame under the playhead with the content slid by `by` seconds. Null puts it back. */
+let slipAsked = null;
+function slipPreview(clip, by) {
+  const win = inside();
+  if (coming || !win?.__hfForceTimelineRebind || !win.__player?.seek) return;
+  const doc = win.document;
+  const clips = film.clips.filter((c) => c.kind !== "autre" && (c.key === clip.key || (clip.link && c.link === clip.link)));
+  for (const c of clips) {
+    const el = c.sel && doc.querySelector(c.sel);
+    if (!el) continue;
+    const name = c.kind === "scene" && c.attrs["data-media-start"] != null && c.attrs["data-playback-start"] == null ? "data-media-start"
+      : c.kind === "scene" ? "data-playback-start" : "data-media-start";
+    const old = c.attrs[name] ?? null;
+    if (by === null) old === null ? el.removeAttribute(name) : el.setAttribute(name, old);
+    else el.setAttribute(name, String(Math.round((c.offset - by * c.rate) * 1000) / 1000));
+  }
+  if (slipAsked) return; // one redraw per frame of the screen
+  slipAsked = requestAnimationFrame(() => {
+    slipAsked = null;
+    win.__player.seek(time);
+    win.__hfForceTimelineRebind();
+    player.seek(time);
+  });
 }
 
 // ---- pointing at something in the picture ----
@@ -661,15 +686,21 @@ const ICONS = {
   autre: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 17 5-5 4 4 3-3 4 4"/>',
   audio: '<path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>',
   play: '<path d="M7 4.5v15l12-7.5z"/>',
+  speaker: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.3 6.5a8 8 0 0 1 0 11"/>',
+  muted: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="m16 9.5 5 5m0-5-5 5"/>',
   pause: '<path d="M7 5h3v14H7zM14 5h3v14h-3z"/>',
 };
 const icon = (name, className = "") => `<svg class="${className}" viewBox="0 0 24 24">${ICONS[name]}</svg>`;
 
 /** Picture: clips side by side on one track, and a clip drawn over another on the track above. Sound: its own tracks. */
+/** Picture clips from the one painted first to the one painted last: by inline z-index, then file order (as lib/film.js). */
+const zOf = (style) => Number(/(?:^|;)\s*z-index\s*:\s*(-?\d+)/i.exec(style ?? "")?.[1] ?? 0);
+const paintOrder = (clips) => clips.map((c, n) => ({ c, n, z: zOf(c.style) })).sort((a, b) => a.z - b.z || a.n - b.n).map((x) => x.c);
+
 function rowsOf() {
   const levels = [];
   const placed = [];
-  for (const clip of film.clips.filter((c) => c.kind !== "audio" && (!opened || c.key === opened))) {
+  for (const clip of paintOrder(film.clips.filter((c) => c.kind !== "audio" && (!opened || c.key === opened)))) {
     const under = placed.filter((p) => p.clip.start < endOf(clip) - 0.001 && clip.start < endOf(p.clip) - 0.001);
     const level = under.length ? Math.max(...under.map((p) => p.level)) + 1 : 0;
     placed.push({ clip, level });
@@ -711,22 +742,22 @@ function drawTimeline() {
     const line = make("div", `row${row.sound ? " sound" : ""}`);
     const name = make("div", "name");
     const lane = make("div", "lane");
-    if (row.sound) {
-      const hidden = row.clips.every((c) => c.hidden);
-      const eye = make("button", `eye${hidden ? " off" : ""}`);
-      eye.innerHTML = icon("eye");
-      eye.title = "Mute or unmute the track";
-      eye.onclick = () => edit({ type: "hide", keys: row.clips.map((c) => c.key), hidden: !hidden });
-      name.append(eye);
-      lane.dataset.track = row.track;
-    }
+    // Pictures: an eye hides the track. Sounds: a speaker mutes it.
+    const hidden = row.clips.length > 0 && row.clips.every((c) => c.hidden);
+    const eye = make("button", `eye${hidden ? " off" : ""}${row.sound ? " speaker" : ""}`);
+    eye.innerHTML = row.sound ? icon(hidden ? "muted" : "speaker") : icon("eye");
+    eye.title = row.sound ? (hidden ? "Unmute the track" : "Mute the track") : hidden ? "Show the track" : "Hide the track";
+    eye.onclick = () => edit({ type: "hide", keys: row.clips.filter((c) => !c.locked).map((c) => c.key), hidden: !hidden });
+    if (row.clips.length) name.append(eye);
+    if (row.sound) lane.dataset.track = row.track;
     lane.onpointerdown = (e) => {
       if (e.target === lane) letGo();
     };
     for (const clip of row.clips) {
-      const source = !row.sound && selected.has(clip.key) && sourceRange(clip);
+      const source = editing === clip.key && sourceRange(clip);
       if (source) {
         const ghost = make("div", "ghost");
+        ghost.dataset.key = clip.key;
         const from = Math.max(source.start, 0);
         ghost.style.left = `${from * k}px`;
         ghost.style.width = `${Math.max(0, source.end - from) * k}px`;
@@ -829,6 +860,7 @@ function waveOf(clip, k) {
 function drawBar(clip, k) {
   const bar = make("div", `bar ${clip.kind}`);
   bar.classList.toggle("on", selected.has(clip.key));
+  bar.classList.toggle("editing", editing === clip.key);
   bar.classList.toggle("off", clip.hidden);
   bar.classList.toggle("locked", clip.locked);
   bar.dataset.key = clip.key;
@@ -840,7 +872,7 @@ function drawBar(clip, k) {
   bar.classList.toggle("narrow", width < 44);
   if (width >= 44) {
     const chip = make("button", "chip");
-    chip.innerHTML = icon(clip.kind, "kind") + icon("eye", "see");
+    chip.innerHTML = icon(clip.kind, "kind") + icon(clip.kind === "audio" ? (clip.hidden ? "muted" : "speaker") : "eye", "see");
     chip.title = clip.kind === "audio" ? "Mute or unmute this sound" : "Hide or show the shot";
     chip.onpointerdown = (e) => e.stopPropagation();
     chip.onclick = () => edit({ type: "hide", keys: [clip.key], hidden: !clip.hidden });
@@ -862,8 +894,10 @@ function drawBar(clip, k) {
     bar.append(miss);
   }
   bar.onpointerdown = (e) => grab(e, clip.key);
-  bar.onpointermove = (e) =>
-    !drag && (bar.style.cursor = !clip.locked && !e.target.closest(".chip") && gripOf(e, bar) ? "ew-resize" : "default");
+  bar.onpointermove = (e) => {
+    if (drag || clip.locked || e.target.closest(".chip")) return;
+    bar.style.cursor = editing !== clip.key ? "default" : gripOf(e, bar) ? "ew-resize" : slippable(clip) ? "grab" : "default";
+  };
   return bar;
 }
 
@@ -1082,6 +1116,24 @@ function pressedTwice(key, e) {
 // ---- selecting, moving, trimming ----
 
 let drag = null;
+let editing = null; // the clip opened for trim and slip by a double-click: its ears trim, its middle slides the content
+
+/** Double-click: the clip's ears trim it and its middle slides its content. A press anywhere else ends it. */
+function editClip(key) {
+  editing = key;
+  selected = new Set([key]);
+  drawTimeline();
+  drawWhere();
+}
+addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!editing || e.target.closest?.("#tl-menu") || e.target.closest?.(".bar")?.dataset.key === editing) return;
+    editing = null;
+    if (film) drawTimeline();
+  },
+  true, // before the bar's own press, so another clip just moves
+);
 
 /** Nothing selected, nothing pointed at: the next message is about the whole video. */
 function letGo() {
@@ -1108,23 +1160,30 @@ function gripOf(e, bar) {
   return null;
 }
 
+/** A shot whose content can slide inside it: one with a source longer than what it shows. */
+const slippable = (clip) => clip.kind !== "autre" && !!sourceRange(clip);
+
 function grab(e, key) {
   if (e.button !== 0) return;
   e.preventDefault();
-  if (pressedTwice(key, e) && !opened) return openShot(key);
+  if (pressedTwice(key, e)) return editClip(key);
   const clip = film.clips.find((c) => c.key === key);
-  const grip = gripOf(e, e.currentTarget);
+  const grip = editing === key ? gripOf(e, e.currentTarget) : null;
   const wasSelected = selected.has(key);
   const adding = e.shiftKey || e.metaKey;
   pick(key, e);
   if (clip.locked) return say(`${clip.id} has a computed timing: it cannot be changed here.`, true);
   if (adding && !selected.has(key)) return;
-  const moving = grip ? [clip] : film.clips.filter((c) => selected.has(c.key));
+  // In edit mode, the middle slides the content inside the shot (After Effects' slip): the shot stays where it is.
+  const slip = editing === key && !grip && slippable(clip) ? sourceRange(clip) : null;
+  const moving = grip || slip ? [clip] : film.clips.filter((c) => selected.has(c.key));
   const still = film.clips.filter((c) => !moving.includes(c));
-  for (const ghost of document.querySelectorAll(".ghost")) ghost.hidden = !grip; // it shows how far a trim can go
+  for (const ghost of document.querySelectorAll(".ghost")) ghost.hidden = !grip && !(slip && ghost.dataset.key === key); // how far a trim or a slip can go
+  if (slip) e.currentTarget.style.cursor = "grabbing";
   drag = {
     clip,
     grip,
+    slip,
     moving,
     x: e.clientX,
     scroll: $("scroll").scrollLeft,
@@ -1146,9 +1205,18 @@ function dragTo(e) {
   const dx = e.clientX - drag.x + $("scroll").scrollLeft - drag.scroll;
   if (!drag.started && Math.abs(dx) < 3) return;
   drag.started = true;
-  const { clip, grip, moving, points } = drag;
+  const { clip, grip, slip, moving, points } = drag;
   const moved = dx / k;
-  if (grip) {
+  if (slip) {
+    // The content follows the pointer; the shot's edges stay inside the material.
+    const by = clamp(toFrame(moved), endOf(clip) - slip.end, clip.start - slip.start);
+    drag.result = { type: "slip", key: clip.key, by };
+    const ghost = document.querySelector(`.ghost[data-key="${CSS.escape(clip.key)}"]`);
+    if (ghost) ghost.style.transform = `translateX(${by * k}px)`;
+    if (playing) togglePlay();
+    if (by !== drag.shown) slipPreview(clip, (drag.shown = by));
+    say(`${clip.id} · content ${by >= 0 ? "+" : "−"}${Math.abs(by).toFixed(2)} s`);
+  } else if (grip) {
     // The edges go past the material: what has none is marked missing, not refused. They stop at the neighbours.
     const head = clip.start - (clip.missingHead ?? 0);
     const tail = endOf(clip) + (clip.missingTail ?? 0);
@@ -1198,10 +1266,19 @@ function drop() {
 }
 
 function cancelDrag() {
+  if (drag?.slip) slipPreview(drag.clip, null);
   drag = null;
   say("");
   drawTimeline();
 }
+
+// ⌘C keeps the selected clips; ⌘V puts copies of them at the playhead, on free tracks when theirs are taken.
+let copied = [];
+function copyClips() {
+  copied = [...selected];
+  say(`Copied ${copied.length} clip${copied.length > 1 ? "s" : ""}`);
+}
+const pasteClips = () => edit({ type: "paste", keys: copied.filter((k) => film.clips.some((c) => c.key === k)), at: time });
 
 function cut() {
   const keys = selected.size ? [...selected] : [clipAt(time)?.key].filter(Boolean);
@@ -1692,29 +1769,29 @@ function ago(at) {
 
 /** Why a task has not started. */
 function waitsFor(task) {
-  if (task.timing) return "Shot done · waits to change its timing";
-  if (task.lock === "index.html") return "Waits for the tasks before it: it needs the whole film";
+  if (task.timing) return "Waiting to update the timeline";
+  if (task.lock === "index.html") return "Waiting for the other tasks";
   const busy = chat.tasks.filter((t) => t !== task && ["running", "held", "queued"].includes(t.status) && t.at <= task.at);
-  if (busy.some((t) => t.lock === task.lock)) return "Waits for the task on the same shot";
-  return busy.some((t) => t.lock === "index.html") ? "Waits for the task that holds the whole film" : "Waits for a free Claude (3 at most)";
+  if (busy.some((t) => t.lock === task.lock)) return "Waiting for this shot's other task";
+  return busy.some((t) => t.lock === "index.html") ? "Waiting for a timeline update" : "Waiting for a free Claude";
 }
 
 function drawTask(task) {
   const open = openTasks.has(task.id);
   const past = task.status === "done" || task.status === "failed";
-  const li = make("li", `task st-${task.status}${open ? " open" : ""}${past && !open ? " line" : ""}`); // history: one line until opened
+  const li = make("li", `task st-${task.status}${open ? " open" : ""}${past && !open ? " line" : ""}${task.status === "queued" && task.timing ? " shot-done" : ""}`); // history: one line until opened
   li.dataset.id = task.id;
   const head = make("div", "task-head");
   const iconBox = make("span", "task-icon");
   if (task.status === "running") iconBox.append(make("i", "spin"));
   else if (task.status === "needs") iconBox.append(make("i"));
-  else iconBox.innerHTML = TASK_ICONS[task.status === "held" ? "stopped" : task.status] ?? "";
+  else iconBox.innerHTML = TASK_ICONS[task.status === "held" ? "stopped" : task.status === "queued" && task.timing ? "done" : task.status] ?? "";
   const main = make("div", "task-main");
   const title = make("b", "", task.about);
   const when = make("small");
   if (task.status === "running") (when.className = "elapsed"), (when.dataset.since = task.started);
   else if (task.status === "held") when.textContent = "paused";
-  else when.textContent = task.status === "queued" ? "waiting" : ago(task.ended ?? task.at);
+  else when.textContent = task.status === "queued" ? (task.timing ? "shot done" : "waiting") : ago(task.ended ?? task.at);
   title.append(when);
   const asked = task.messages.find((m) => m.role === "user")?.text ?? "";
   main.append(title, make("span", "task-req", asked));
@@ -1802,9 +1879,31 @@ function drawTask(task) {
 }
 const replies = new Map(); // what was typed in each card, kept across redraws
 
+/** A short bip, for a Claude that has finished while the person is in another window. */
+let sound = null;
+function bip() {
+  sound ??= new AudioContext();
+  sound.resume();
+  const t = sound.currentTime;
+  for (const [at, freq] of [[0, 880], [0.12, 1320]]) {
+    const osc = sound.createOscillator();
+    const gain = sound.createGain();
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.0001, t + at);
+    gain.gain.exponentialRampToValueAtTime(0.15, t + at + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.1);
+    osc.connect(gain).connect(sound.destination);
+    osc.start(t + at);
+    osc.stop(t + at + 0.11);
+  }
+}
+const WORKING = ["running", "held", "queued"];
+
 function drawChat() {
   const tasks = chat.tasks ?? [];
   drawTransitions();
+  // A task that was working and has finished (done, needs the person, or failed) bips once.
+  if (tasks.some((t) => WORKING.includes(lastStatus.get(t.id)) && ["done", "needs", "failed"].includes(t.status))) bip();
   // A task that now waits for the person opens by itself; one that starts stays folded until clicked.
   for (const t of tasks) if (lastStatus.get(t.id) !== t.status && ["needs", "stopped"].includes(t.status)) openTasks.add(t.id);
   for (const t of tasks) if (lastStatus.get(t.id) === "running" && t.status === "done") openTasks.delete(t.id);
@@ -1890,18 +1989,118 @@ function aboutHere() {
   return `${clipAt(time)?.id.toUpperCase() ?? "Film"} · ${timecode(time)}`;
 }
 
+let chatFiles = []; // the files that go with the next message: { file, url }
+
+const drawChatMedia = () => $("chat-media").replaceChildren(...fileThumbs(chatFiles, drawChatMedia));
+
+function addChatFiles(files) {
+  for (const file of files) chatFiles.push({ file, url: URL.createObjectURL(file) });
+  drawChatMedia();
+  $("chat-text").focus();
+}
+
+// The microphone: the browser's own speech recognition writes what is said in the message box. Unlike macOS dictation,
+// it does not lower the other sounds of the Mac. Chrome sends the voice to Google to transcribe it.
+const Listen = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+let mic = null;
+function stopMic() {
+  mic?.stop();
+}
+function startMic() {
+  const field = $("chat-text");
+  const before = field.value && !/\s$/.test(field.value) ? `${field.value} ` : field.value;
+  mic = new Listen();
+  mic.lang = "fr-FR";
+  mic.continuous = true;
+  mic.interimResults = true;
+  mic.onresult = (e) => {
+    const said = [...e.results].map((r) => r[0].transcript).join("");
+    field.value = before + said.trimStart();
+  };
+  mic.onerror = (e) => {
+    if (e.error === "no-speech" || e.error === "aborted") return;
+    say(
+      e.error === "not-allowed" || e.error === "service-not-allowed" ? "The microphone is not allowed: allow it for this page in the browser."
+      : e.error === "network" ? "This browser cannot transcribe speech. Try Chrome."
+      : `Dictation stopped: ${e.error}`,
+      true,
+    );
+  };
+  mic.onend = () => {
+    mic = null;
+    $("chat-mic").classList.remove("on");
+    $("chat-mic").title = "Dictate";
+  };
+  mic.start();
+  $("chat-mic").classList.add("on");
+  $("chat-mic").title = "Stop dictating";
+  field.focus();
+}
+$("chat-mic").hidden = !Listen;
+$("chat-mic").onclick = () => (mic ? stopMic() : startMic());
+
 function sendChat() {
+  if (mic) (mic.onresult = null), mic.abort(); // nothing more is written in the box once it is sent
   const text = $("chat-text").value;
-  if (!film || !text.trim()) return;
+  if (!film) return;
+  if (!text.trim()) return chatFiles.length ? say("Write what to do with these files, then send.", true) : undefined;
   if (playing) togglePlay();
+  // Taken now: the person may select something else while the files are copied.
+  const files = chatFiles;
+  const sentAim = aim;
+  const message = { ...where(), whole: isWhole(), text, about: aboutHere() };
+  $("chat-text").value = "";
+  chatFiles = [];
+  drawChatMedia();
   inOrder(async () => {
-    chat = (await ask("/api/chat", { ...where(), whole: isWhole(), text, about: aboutHere() })).chat;
-    $("chat-text").value = "";
-    aim = null;
+    try {
+      if (files.length) say("Adding the files…");
+      const media = await uploadAll(files);
+      if (files.length) say("");
+      chat = (await ask("/api/chat", { ...message, media })).chat;
+    } catch (error) {
+      $("chat-text").value ||= text; // nothing typed is lost
+      chatFiles = [...files, ...chatFiles];
+      drawChatMedia();
+      throw error;
+    }
+    for (const f of files) URL.revokeObjectURL(f.url);
+    if (aim === sentAim) aim = null;
     drawWhere();
     drawChat();
   });
 }
+
+$("chat-attach").onclick = () => $("chat-files").click();
+$("chat-files").onchange = () => (addChatFiles([...$("chat-files").files]), ($("chat-files").value = ""));
+$("chat-text").addEventListener("paste", (e) => {
+  const files = pastedFiles(e);
+  if (!files.length) return;
+  e.preventDefault();
+  addChatFiles(files);
+});
+// A file dropped on the message box goes with the message, not on the timeline.
+for (const type of ["dragenter", "dragover"])
+  $("ask").addEventListener(type, (e) => {
+    if (!hasFiles(e) || !film) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+    $("ask").classList.add("over");
+    showLanding(null);
+    say("Attach to the message");
+  });
+$("ask").addEventListener("dragleave", (e) => {
+  if (!$("ask").contains(e.relatedTarget)) $("ask").classList.remove("over");
+});
+$("ask").addEventListener("drop", (e) => {
+  if (!hasFiles(e) || !film) return;
+  e.preventDefault();
+  e.stopPropagation();
+  $("ask").classList.remove("over");
+  say("");
+  addChatFiles([...e.dataTransfer.files]);
+});
 
 const submit = () => sendChat();
 $("chat-send").onclick = submit;
@@ -1949,17 +2148,43 @@ function placePop() {
   $("shot-create").disabled = !ghost.text.trim();
 }
 
-function drawShotMedia() {
-  $("shot-media").replaceChildren(
-    ...ghost.files.map((f, n) => {
-      const li = make("li");
-      if (f.file.type.startsWith("image/")) li.append(Object.assign(document.createElement("img"), { src: f.url, alt: "" }));
-      else if (f.file.type.startsWith("video/")) li.append(Object.assign(document.createElement("video"), { src: f.url, muted: true }));
-      else li.append(make("div", "kind", (f.file.name.split(".").at(-1) || "file").toUpperCase()));
-      li.append(make("span", "", f.file.name), removeButton(() => (URL.revokeObjectURL(f.url), ghost.files.splice(n, 1), drawShotMedia())));
-      return li;
-    }),
+/** The small pictures of the files that go with a message, each with its cross. */
+const fileThumbs = (files, redraw) =>
+  files.map((f, n) => {
+    const li = make("li");
+    li.title = f.file.name;
+    if (f.file.type.startsWith("image/")) li.append(Object.assign(document.createElement("img"), { src: f.url, alt: "" }));
+    else if (f.file.type.startsWith("video/")) li.append(Object.assign(document.createElement("video"), { src: f.url, muted: true }));
+    else li.append(make("div", "kind", (f.file.name.split(".").at(-1) || "file").toUpperCase()));
+    li.append(make("span", "", f.file.name), removeButton(() => (URL.revokeObjectURL(f.url), files.splice(n, 1), redraw())));
+    return li;
+  });
+
+/** Copies the files of a message into the film's assets/ajouts, and gives their paths. */
+async function uploadAll(files) {
+  const media = [];
+  for (const { file } of files) {
+    const res = await fetch(`/api/add?${new URLSearchParams({ name: file.name, keep: "1" })}`, { method: "POST", body: file });
+    const next = await res.json();
+    if (!res.ok) throw new Error(next.error);
+    media.push(next.src);
+  }
+  return media;
+}
+
+/** The files of a paste. A screenshot is named after the time it was pasted. */
+function pastedFiles(e) {
+  const files = [...e.clipboardData.files];
+  const stamp = new Date().toTimeString().slice(0, 8).replaceAll(":", "-");
+  return files.map((f, n) =>
+    /^image\.\w+$/.test(f.name) || !f.name
+      ? new File([f], `screenshot-${stamp}${files.length > 1 ? `-${n + 1}` : ""}.${f.type.split("/")[1] || "png"}`, { type: f.type })
+      : f,
   );
+}
+
+function drawShotMedia() {
+  $("shot-media").replaceChildren(...fileThumbs(ghost.files, drawShotMedia));
   $("shot-links").replaceChildren(
     ...ghost.links.map((link, n) => {
       const li = make("li", "", link);
@@ -2034,13 +2259,7 @@ function createShot() {
   drawGhost();
   inOrder(async () => {
     try {
-      const media = [];
-      for (const { file } of shot.files) {
-        const res = await fetch(`/api/add?${new URLSearchParams({ name: file.name, keep: "1" })}`, { method: "POST", body: file });
-        const next = await res.json();
-        if (!res.ok) throw new Error(next.error);
-        media.push(next.src);
-      }
+      const media = await uploadAll(shot.files);
       shot.uploading = false;
       drawGhost();
       const body = { opened, time: shot.at, key: null, selected: [], target: null, text: shot.text.trim(), newShot: shot.at, newLength: shot.length, media, links: shot.links };
@@ -2059,7 +2278,7 @@ function createShot() {
   });
 }
 
-$("new-shot").onclick = () => openGhost(time);
+$("new-shot").onclick = () => (pictureLanes()[0] ? newShotOn(pictureLanes()[0], time, false) : openGhost(time));
 $("new-ghost").addEventListener("pointerdown", (e) => e.stopPropagation());
 // The zone moves like a clip: along the time, and to another picture track. A click without moving opens it.
 $("new-ghost").addEventListener("pointerdown", (e) => {
@@ -2122,19 +2341,12 @@ $("shot-text").addEventListener("paste", (e) => {
   const text = e.clipboardData.getData("text");
   if (/^\s*https?:\/\/\S+\s*$/i.test(text) && addShotLink(text)) e.preventDefault(); // a bare link becomes a link
 });
-// A pasted image (a screenshot) joins the media. A screenshot is named after the time it was pasted.
+// A pasted image (a screenshot) joins the media.
 pop.addEventListener("paste", (e) => {
-  const files = [...e.clipboardData.files];
+  const files = pastedFiles(e);
   if (!files.length || !ghost) return;
   e.preventDefault();
-  const stamp = new Date().toTimeString().slice(0, 8).replaceAll(":", "-");
-  addShotFiles(
-    files.map((f, n) =>
-      /^image\.\w+$/.test(f.name) || !f.name
-        ? new File([f], `screenshot-${stamp}${files.length > 1 ? `-${n + 1}` : ""}.${f.type.split("/")[1] || "png"}`, { type: f.type })
-        : f,
-    ),
-  );
+  addShotFiles(files);
 });
 $("shot-link").onkeydown = (e) => {
   if (e.key !== "Enter") return;
@@ -2226,12 +2438,27 @@ $("rows").addEventListener("pointerleave", hideHint);
 $("scroll").addEventListener("scroll", hideHint);
 
 /** A new shot on that track at that time, as wide as the gap allows, with its popover open. */
-function newShotOn(lane, at) {
+/** The empty space around a time on a track, between the clips on each side. Null after the last clip. */
+function gapAt(lane, at) {
+  const k = scale();
+  const bars = [...lane.querySelectorAll(".bar")].map((b) => ({ from: b.offsetLeft / k, to: (b.offsetLeft + b.offsetWidth) / k }));
+  if (bars.some((b) => at > b.from + 1e-3 && at < b.to - 1e-3)) return null; // on a clip
+  const next = Math.min(Infinity, ...bars.map((b) => b.from).filter((t) => t >= at - 1e-3));
+  if (next === Infinity) return null;
+  const from = Math.max(0, ...bars.map((b) => b.to).filter((t) => t <= at + 1e-3));
+  const frame = 1 / film.fps;
+  const start = Math.ceil(from / frame - 1e-3) * frame;
+  const end = Math.floor(next / frame + 1e-3) * frame;
+  return end - start >= frame ? { at: start, length: end - start } : null;
+}
+
+/** A new shot in an empty space between two clips fills it exactly; after the last clip it lasts GHOST_SECONDS. */
+function newShotOn(lane, at, describe = true) {
   openGhost(at, lane);
   if (!ghost) return;
-  const room = Math.min(...[...lane.querySelectorAll(".bar")].map((b) => b.offsetLeft / scale()).filter((t) => t > ghost.at + 1e-3), film.duration) - ghost.at;
-  if (room > 0.5 && room < GHOST_SECONDS) (ghost.length = room), drawGhost();
-  showPop();
+  const gap = gapAt(lane, at);
+  if (gap) Object.assign(ghost, gap), drawGhost();
+  if (describe) showPop();
 }
 // Read on the press, before the press redraws the tracks (it clears the selection), and acted on at the release.
 let pressed = null;
@@ -2455,6 +2682,27 @@ $("miss-fill").onclick = () => {
 };
 const where_ = (clip) => ({ opened, time: clip.start, key: clip.key, selected: [clip.key], target: null });
 
+/** A slider for the volume of the clips, in the right-click menu's place. It is written when the slider is let go. */
+function showVolume(keys, x, y) {
+  const clips = film.clips.filter((c) => keys.includes(c.key) && ["audio", "video"].includes(c.kind));
+  if (!clips.length) return;
+  const menu = $("tl-menu");
+  const box = make("label", "volume");
+  const value = make("b");
+  const range = Object.assign(make("input"), { type: "range", min: 0, max: 100, step: 1, value: Math.round(clips[0].volume * 100) });
+  const show = () => (value.textContent = `${range.value} %`);
+  show();
+  range.oninput = show;
+  range.onchange = () => edit({ type: "volume", keys: clips.map((c) => c.key), volume: range.value / 100 });
+  range.onkeydown = (e) => e.key === "Escape" || e.stopPropagation();
+  box.append(make("span", "", clips.length > 1 ? `Volume · ${clips.length} clips` : `Volume · ${clips[0].id}`), value, range);
+  menu.replaceChildren(box);
+  menu.hidden = false;
+  menu.style.left = `${Math.min(x, innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = `${Math.min(y, innerHeight - menu.offsetHeight - 8)}px`;
+  range.focus();
+}
+
 // Right-click on the tracks: one menu item, a new shot where the pointer is.
 $("scroll").addEventListener("contextmenu", (e) => {
   if (!film || e.target.closest("#new-ghost")) return;
@@ -2470,7 +2718,11 @@ $("scroll").addEventListener("contextmenu", (e) => {
     if (!selected.has(clip.key)) (selected = new Set([clip.key])), drawTimeline();
     const keys = [...selected];
     items = [
-      clip.kind !== "audio" && !opened && ["Edit shot", () => openShot(clip.key), "Double-click"],
+      clip.kind !== "audio" && !opened && ["Open shot", () => openShot(clip.key)],
+      !clip.locked && [slippable(clip) ? "Trim and slip" : "Trim", () => editClip(clip.key), "Double-click"],
+      clip.kind !== "audio" && !clip.locked && ["Move up a layer", () => edit({ type: "layer", key: clip.key, dir: 1 })],
+      clip.kind !== "audio" && !clip.locked && ["Move down a layer", () => edit({ type: "layer", key: clip.key, dir: -1 })],
+      ["audio", "video"].includes(clip.kind) && ["Volume…", () => showVolume(keys, e.clientX, e.clientY)],
       ["Delete", () => edit({ type: "delete", keys }), "⌫", "danger"],
     ];
   } else {
@@ -2553,6 +2805,10 @@ addEventListener("keydown", (e) => {
   };
   if (e.metaKey) {
     if (key === "z") run(() => travel(e.shiftKey ? "redo" : "undo"));
+    if (key === "s") run(() => (menuOwner === $("version-btn") ? $("nav-menu").querySelector(".save-version input")?.focus() : openVersions()));
+    const typing = e.target.matches?.("input, textarea, select, [contenteditable]") || String(getSelection()).length > 0;
+    if (key === "c" && !typing && selected.size) run(copyClips);
+    if (key === "v" && !typing && copied.length) run(pasteClips);
     return;
   }
   if (e.ctrlKey || e.altKey) return;
@@ -3215,6 +3471,7 @@ function drawExportShots(now) {
 function drawAll() {
   $("film-name").textContent = app.open ? app.name : "Projects";
   $("project-btn").title = app.open ? app.dir : "Project menu";
+  drawVersion();
   drawExport();
   if (!app.open) return void showProjects().catch((error) => sayHome(error.message, true));
   $("total").disabled = false;
@@ -3224,6 +3481,70 @@ function drawAll() {
   drawShotTab();
   drawTimeline();
 }
+
+// ---- versions ----
+
+const shortTime = (ms) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+/** Next to the film's name: the version the files come from, and whether they changed since. */
+function drawVersion() {
+  const btn = $("version-btn");
+  const v = app.open ? app.versions : null;
+  btn.hidden = !v;
+  if (!v) return;
+  const entry = v.list.find((x) => x.n === v.current);
+  btn.classList.toggle("edited", v.edited);
+  $("version-label").textContent = !entry ? "Not saved as a version" : v.edited ? `v${entry.n} · Edited` : `v${entry.n}`;
+  btn.title = !entry
+    ? "No version saved yet. ⌘S saves one."
+    : `v${entry.n} · ${entry.name} · ${shortDate(entry.at)} ${shortTime(entry.at)}${v.edited ? "\nChanged since. ⌘S saves a new version." : ""}`;
+}
+
+function openVersions() {
+  const btn = $("version-btn");
+  if (btn.hidden) return;
+  const v = app.versions;
+  const next = (v.list[0]?.n ?? 0) + 1;
+  openMenu(btn, [
+    "Versions",
+    ...(v.list.length
+      ? v.list.map((x) => [
+          `v${x.n} · ${x.name}`,
+          () => restoreVersion(x),
+          { sub: `${shortDate(x.at)} ${shortTime(x.at)} · ${x.changed} file${x.changed === 1 ? "" : "s"} changed`, on: x.n === v.current },
+        ])
+      : [{ none: "No version yet." }]),
+  ]);
+  // the name field goes first: the menu is where a version is saved
+  const form = make("form", "save-version");
+  const input = make("input");
+  input.placeholder = `Version ${next}`;
+  input.setAttribute("aria-label", "Name of the new version");
+  input.spellcheck = false;
+  const save = make("button", "", "Save version");
+  save.type = "submit";
+  form.append(input, save);
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    closeMenu();
+    inOrder(async () => {
+      take(await ask("/api/version-save", { name: input.value }));
+      say(`Saved as v${next}`);
+    });
+  };
+  const menu = $("nav-menu");
+  menu.prepend(form, make("hr"));
+  input.focus();
+}
+$("version-btn").onclick = openVersions;
+
+const restoreVersion = (x) =>
+  inOrder(async () => {
+    if (x.n === app.versions.current && !app.versions.edited) return say(`v${x.n} is already the current version`);
+    say(`Restoring v${x.n}…`);
+    take(await ask("/api/version-restore", { n: x.n }), { reload: true });
+    say(`v${x.n} restored. ⌘Z undoes it.`);
+  });
 
 // ---- news from the server ----
 

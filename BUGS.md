@@ -12,6 +12,9 @@ This file tracks known bugs in the repo. Keep it up to date so any agent working
 
 ## Open
 
+### Tasks sometimes do not run in parallel
+One task waiting for index.html (a TIMING step) blocks all newer shot tasks (`nextTask`, server.js)
+
 ### Scène coupée : texte absent une image
 s08 mesure son texte une fois visible : une image peut manquer juste après la coupe.
 

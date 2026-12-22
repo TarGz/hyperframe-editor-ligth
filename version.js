@@ -1,7 +1,24 @@
 // Every commit bumps VERSION, here and in package.json, and adds an entry at the top of CHANGELOG.
-export const VERSION = "0.7.0";
+export const VERSION = "0.8.0";
 
 export const CHANGELOG = [
+  {
+    version: "0.8.0",
+    date: "2026-12-22",
+    changes: [
+      "Versions: a status next to the film's name (v3, v3 · Edited), save a named version (⌘S) and restore one, as one undo step",
+      "Double-click a clip to trim and slip it: its ears trim, its middle slides the content, its whole material shows dashed",
+      "Right-click a clip: Open shot, Trim and slip, Move up or down a layer, Volume, Delete",
+      "⌘C / ⌘V copy and paste clips at the playhead",
+      "Sound tracks have a speaker to mute them; picture tracks keep the eye",
+      "The message box takes files: paste a screenshot, drop a file or use the paper clip",
+      "Microphone button in the message box: speak, the text is written in French",
+      "A beep when a task ends",
+      "The + between two clips makes a shot that fills the gap",
+      "Export: each shot's line shows its progress",
+      "A shot task that waits for a timing change shows it is done and waits to update the timeline",
+    ],
+  },
   {
     version: "0.7.0",
     date: "2026-12-21",
