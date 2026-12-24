@@ -1,7 +1,16 @@
 // Every commit bumps VERSION, here and in package.json, and adds an entry at the top of CHANGELOG.
-export const VERSION = "0.11.1";
+export const VERSION = "0.12.0";
 
 export const CHANGELOG = [
+  {
+    version: "0.12.0",
+    date: "2026-12-24",
+    changes: [
+      "Timeline: backgrounds, frames and other elements without timing are clips like the others: move, trim, cut, copy, change layer",
+      "A frame that holds videos is a group, with a dashed bar: moving it moves its videos",
+      "A click on the ruler deselects the shot and points Claude at that moment",
+    ],
+  },
   {
     version: "0.11.1",
     date: "2026-12-22",

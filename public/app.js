@@ -222,7 +222,7 @@ function patchPreview(before, after) {
   const changes = [];
   for (const [i, next] of after.clips.entries()) {
     const old = before.clips[i];
-    if (old.key !== next.key || old.hidden !== next.hidden || old.automation !== next.automation || old.rate !== next.rate) return false;
+    if (old.key !== next.key || old.fixed !== next.fixed || old.parent !== next.parent || old.hidden !== next.hidden || old.automation !== next.automation || old.rate !== next.rate) return false;
     const attrs = Object.entries(next.attrs).filter(([name, value]) => old.attrs[name] !== value);
     const moved = old.style !== next.style;
     if (moved && otherStyle(old.style) !== otherStyle(next.style)) return false;
@@ -295,7 +295,7 @@ function elementAt(e) {
   const y = ((e.clientY - box.top) * win.innerHeight) / box.height;
   for (const hit of win.document.elementsFromPoint(x, y)) {
     let el = hit.closest("svg") ?? hit;
-    const clip = film.clips.find((c) => c.sel && el.closest(c.sel));
+    const clip = film.clips.filter((c) => c.sel && el.closest(c.sel)).at(-1); // the innermost: a group comes before what it holds
     if (!clip || el.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) continue;
     const host = el.closest(clip.sel);
     const media = !!KINDS[el.tagName.toLowerCase()];
@@ -694,9 +694,16 @@ const ICONS = {
 const icon = (name, className = "") => `<svg class="${className}" viewBox="0 0 24 24">${ICONS[name]}</svg>`;
 
 /** Picture: clips side by side on one track, and a clip drawn over another on the track above. Sound: its own tracks. */
-/** Picture clips from the one painted first to the one painted last: by inline z-index, then file order (as lib/film.js). */
-const zOf = (style) => Number(/(?:^|;)\s*z-index\s*:\s*(-?\d+)/i.exec(style ?? "")?.[1] ?? 0);
-const paintOrder = (clips) => clips.map((c, n) => ({ c, n, z: zOf(c.style) })).sort((a, b) => a.z - b.z || a.n - b.n).map((x) => x.c);
+/** Picture clips from the one painted first to the one painted last, what a group holds with it (as lib/film.js). */
+function paintOrder(clips) {
+  const keys = new Set(clips.map((c) => c.key));
+  const within = (parent) =>
+    clips.filter((c) => (keys.has(c.parent) ? c.parent : null) === parent).sort((a, b) => a.z - b.z).flatMap((c) => [c, ...(c.group ? within(c.key) : [])]);
+  return within(null);
+}
+
+/** The timed clips a group holds, however deep. */
+const heldBy = (group) => film.clips.filter((c) => c.parent === group.key).flatMap((c) => (c.group ? [c, ...heldBy(c)] : c.fixed ? [] : [c]));
 
 function rowsOf() {
   const levels = [];
@@ -1132,6 +1139,7 @@ function drawBar(clip, k) {
   bar.classList.toggle("editing", editing === clip.key);
   bar.classList.toggle("off", clip.hidden);
   bar.classList.toggle("locked", clip.locked);
+  bar.classList.toggle("group", clip.group);
   bar.dataset.key = clip.key;
   bar.title = `${clip.id}\n${clip.src ?? ""}`;
   const wave = clip.kind === "audio" && waveOf(clip, k);
@@ -1228,7 +1236,7 @@ function drawTime() {
 /** The picture on screen at `t`: the last one wins, as it is drawn on top. */
 const clipAt = (t) =>
   openedClip() ??
-  film.clips.filter((c) => c.kind !== "audio" && !c.hidden && t >= c.start - 1e-4 && t < endOf(c) - 1e-4).at(-1);
+  film.clips.filter((c) => c.kind !== "audio" && !c.fixed && !c.group && !c.hidden && t >= c.start - 1e-4 && t < endOf(c) - 1e-4).at(-1);
 
 // ---- opening a shot on its own ----
 
@@ -1394,6 +1402,8 @@ let editing = null; // the clip opened for trim and slip by a double-click: its 
 
 /** Double-click: the clip's ears trim it and its middle slides its content. A press anywhere else ends it. */
 function editClip(key) {
+  const group = film.clips.find((c) => c.key === key && c.group);
+  if (group) return say(`${group.id} holds other clips: move it, or trim the clips inside it.`, true);
   editing = key;
   selected = new Set([key]);
   drawTimeline();
@@ -1460,7 +1470,8 @@ function grab(e, key) {
   if (adding && !selected.has(key)) return;
   // In edit mode, the middle slides the content inside the shot (After Effects' slip): the shot stays where it is.
   const slip = editing === key && !grip && slippable(clip) ? sourceRange(clip) : null;
-  const moving = grip || slip ? [clip] : film.clips.filter((c) => selected.has(c.key));
+  const chosen = film.clips.filter((c) => selected.has(c.key));
+  const moving = grip || slip ? [clip] : [...new Set(chosen.flatMap((c) => (c.group ? [c, ...heldBy(c)] : [c])))]; // a group takes along what it holds
   const still = film.clips.filter((c) => !moving.includes(c));
   for (const ghost of document.querySelectorAll(".ghost")) ghost.hidden = !grip && !(slip && ghost.dataset.key === key); // how far a trim or a slip can go
   if (slip) e.currentTarget.style.cursor = "grabbing";
@@ -1594,7 +1605,8 @@ function dropKind(e) {
 
 /** The track a file lands on: sounds among the sounds, pictures among the pictures, a new one when it is taken. */
 function landingRow(kind, { at, track }) {
-  const rows = rowsOf().map((row, i) => ({ ...row, el: $("rows").children[i] }));
+  const lines = $("rows").querySelectorAll(".row:not(.gain-row)"); // without the Volume lane
+  const rows = rowsOf().map((row, i) => ({ ...row, el: lines[i] }));
   const free = (row) => !row.clips.some((c) => at >= c.start - 1e-4 && at < endOf(c) - 1e-4);
   const origin = $("sheet").getBoundingClientRect().top;
   const box = (row) => {
@@ -1871,10 +1883,17 @@ const EMPTY_PARTS = "body > header, #rail, #side-head, #side-title, #tasks, #tas
 addEventListener("pointerdown", (e) => {
   if (film && !e.button && $("home").hidden && e.target.matches?.(EMPTY_PARTS)) letGo();
 });
+// A press on the ruler lets go of the selection (not of a clip open for editing): the next message is about that frame.
 $("ruler").onpointerdown = (e) => {
   if (!film || e.button !== 0) return;
+  if (!editing && (selected.size || aim)) {
+    aim = null;
+    selected.clear();
+    drawTimeline();
+  }
   scrubbing = true;
   scrub(e);
+  drawWhere();
 };
 
 // A drag from an empty spot of the timeline draws a rectangle: it selects every clip it touches.
@@ -2837,7 +2856,7 @@ function cutNear(lane, clientX) {
   const k = scale();
   const x = clientX - lane.getBoundingClientRect().left;
   const keys = [...lane.querySelectorAll(".bar")].map((b) => b.dataset.key);
-  const shots = film.clips.filter((c) => keys.includes(c.key)).sort((p, q) => p.start - q.start);
+  const shots = film.clips.filter((c) => keys.includes(c.key) && !c.fixed && !c.group).sort((p, q) => p.start - q.start);
   for (let n = 1; n < shots.length; n++) {
     const a = shots[n - 1];
     const b = shots[n];
@@ -3090,8 +3109,8 @@ $("scroll").addEventListener("contextmenu", (e) => {
     if (!selected.has(clip.key)) (selected = new Set([clip.key])), drawTimeline();
     const keys = [...selected];
     items = [
-      clip.kind !== "audio" && !opened && ["Open shot", () => openShot(clip.key)],
-      !clip.locked && [slippable(clip) ? "Trim and slip" : "Trim", () => editClip(clip.key), "Double-click"],
+      clip.kind !== "audio" && !clip.fixed && !clip.group && !opened && ["Open shot", () => openShot(clip.key)],
+      !clip.locked && !clip.group && [slippable(clip) ? "Trim and slip" : "Trim", () => editClip(clip.key), "Double-click"],
       clip.kind !== "audio" && !clip.locked && ["Move up a layer", () => edit({ type: "layer", key: clip.key, dir: 1 })],
       clip.kind !== "audio" && !clip.locked && ["Move down a layer", () => edit({ type: "layer", key: clip.key, dir: -1 })],
       ["audio", "video"].includes(clip.kind) && ["Volume…", () => showVolume(keys, e.clientX, e.clientY)],

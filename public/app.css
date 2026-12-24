@@ -542,6 +542,7 @@ input[type="range"]:disabled { opacity: 0.4; cursor: default; }
 .bar.on { background: linear-gradient(#3763cf 62%, #234aa8 62%); border: solid var(--yellow); border-width: 2px; padding: 0 6px; z-index: 3; }
 .bar.on.editing { border-width: 2px 6px; padding: 0 2px; } /* the ears: drag them to trim */
 .bar.on.narrow { border-width: 2px; padding: 0; }
+.bar.group:not(.on) { background: #2b2e38; border: 1px dashed #5d6377; } /* holds other clips */
 .bar.off { opacity: 0.35; }
 .bar.locked { background-image: repeating-linear-gradient(45deg, #4b5061 0 5px, #3b3f4d 5px 10px); }
 #cut { position: absolute; z-index: 5; width: 0; pointer-events: none; }

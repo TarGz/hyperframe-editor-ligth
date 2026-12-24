@@ -653,7 +653,7 @@ function contextOf({ time = 0, key = null, selected = [], newShot = null, newLen
   }
   const chosen = clips.filter((c) => selected.includes(c.key));
   if (chosen.length)
-    lines.push(`Selected: ${chosen.map((c) => `#${c.id} (${c.src ?? "index.html"}, ${c.start} s to ${(c.start + c.duration).toFixed(2)} s)`).join(", ")}`);
+    lines.push(`Selected: ${chosen.map((c) => `#${c.id} (${c.src ?? "index.html"}, ${c.start} s to ${(c.start + c.duration).toFixed(2)} s${c.fixed ? ", no timing of its own" : c.group ? ", a group without timing that holds other clips: never give it a data-start" : ""})`).join(", ")}`);
   if (newShot !== null)
     lines.push(`The person asked for a NEW shot: create it and mount it at ${newShot.toFixed(3)} s${newLength ? `, lasting ${newLength.toFixed(3)} s` : ""}.`);
   if (media.length) {

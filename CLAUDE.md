@@ -248,6 +248,10 @@ use the OpenTodo MCP tools (`mcp__plugin_opentodo_opentodo__*`) and follow the
   `compositions/` (`photograph`), never `assets/`, to `<film>/.hyperframes/editor-light/versions/` (`saveVersion`, `restoreVersion` in `server.js`).
   An export's file name carries the version: `<film>_v3_…` or `<film>_v3-edited_…`.
   A restore is one undo step and first keeps unsaved changes as a "Before restoring" version. Files are always written to disk at once: no "unsaved" state.
+- Elements of `index.html` without `data-start` are clips like the others (`clipsIn` in `lib/film.js`). `fixed`: as long as the film,
+  until a move, a trim, a cut or a copy writes its timing (`timing`). `group`: an element that holds timed pictures. HyperFrames
+  refuses a timing on it (`video_nested_in_timed_element`), so moving it moves the clips inside, and it cannot be trimmed, cut or copied.
+  Layers follow the z-index of the style, then of the film's CSS; inside a group, a clip only changes layer among its neighbours.
 - Updates: colleagues run a clone of `main`. Every hour the server fetches origin/main and reads its `version.js`
   (`checkUpdate` in `server.js`); a higher VERSION shows "Update · vX" in the header, whose menu lists the CHANGELOG lines and
   installs it (`git pull --ff-only`, then `restart`). Nothing is offered on another branch. Publishing = pushing to `main`
